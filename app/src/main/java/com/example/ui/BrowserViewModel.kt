@@ -164,7 +164,6 @@ class BrowserViewModel(
                 )
             }
             is ResolvedNavigation.AllowedUrl -> {
-                _uiState.update { it.copy(isOmniboxEditing = false, activeSheet = ActiveSheet.NONE) }
                 navigateActiveTab(resolved.url)
             }
         }
@@ -211,6 +210,8 @@ class BrowserViewModel(
         }
         if (url != PERISAI_NEWTAB_URL) {
             _effects.tryEmit(BrowserEffect.WebLoadUrl(targetId, url))
+        } else {
+            _effects.tryEmit(BrowserEffect.WebStop(targetId))
         }
     }
 
@@ -850,7 +851,9 @@ class BrowserViewModel(
 
     fun launchSystemFloatingWindow() {
         val active = _uiState.value.activeTab
-        val url = if (active.isNewTab || active.isLocalFile) "https://duckduckgo.com" else active.url
+        val url = if (active.isNewTab || active.isLocalFile) {
+            _uiState.value.privacySettings.searchEngine.homeUrl
+        } else active.url
         _uiState.update { it.copy(activeSheet = ActiveSheet.NONE) }
         _effects.tryEmit(
             BrowserEffect.LaunchSystemFloatingWindow(
@@ -978,13 +981,16 @@ class BrowserViewModel(
     }
 
     fun onPageStarted(tabId: String, url: String, canGoBack: Boolean, canGoForward: Boolean) {
+        val currentTab = _uiState.value.tabs.firstOrNull { it.id == tabId } ?: return
+        // Ignore late callbacks from the previous page if the user already navigated to Home
+        if (currentTab.isNewTab && url != PERISAI_NEWTAB_URL) return
         val desktopHosts = _uiState.value.privacySettings.desktopHosts
         val isLocal = UrlSafety.isLocalHtmlUri(url)
         val nextHost = UrlSafety.extractHost(url)
         _uiState.update { state ->
             state.copy(
                 tabs = state.tabs.map { tab ->
-                    if (tab.id == tabId) {
+                    if (tab.id == tabId && !(tab.isNewTab && url != PERISAI_NEWTAB_URL)) {
                         val isSavedDesktop = !tab.isIncognito && !isLocal && nextHost in desktopHosts
                         tab.copy(
                             url = url,
@@ -1008,8 +1014,11 @@ class BrowserViewModel(
     }
 
     fun onPageFinished(tabId: String, url: String, title: String?, canGoBack: Boolean, canGoForward: Boolean) {
+        val currentTab = _uiState.value.tabs.firstOrNull { it.id == tabId } ?: return
+        // Ignore late finish callbacks from the previous page if the user already navigated to Home
+        if (currentTab.isNewTab && url != PERISAI_NEWTAB_URL) return
         val isLocal = UrlSafety.isLocalHtmlUri(url)
-        val existingLocalTitle = _uiState.value.tabs.firstOrNull { it.id == tabId }?.localHtmlTitle
+        val existingLocalTitle = currentTab.localHtmlTitle
         val cleanTitle = title?.takeIf { it.isNotBlank() && it != LOCAL_HTML_BASE_URL && !it.startsWith(LOCAL_HTML_BASE_URL) }
             ?: existingLocalTitle?.takeIf { isLocal }
             ?: UrlSafety.extractHost(url).ifBlank { if (isLocal) "File Lokal" else url }
@@ -1017,7 +1026,7 @@ class BrowserViewModel(
         _uiState.update { state ->
             state.copy(
                 tabs = state.tabs.map { tab ->
-                    if (tab.id == tabId) {
+                    if (tab.id == tabId && !(tab.isNewTab && url != PERISAI_NEWTAB_URL)) {
                         isIncognitoTab = tab.isIncognito
                         tab.copy(
                             url = url,
@@ -1324,6 +1333,14 @@ class BrowserViewModel(
         viewModelScope.launch {
             repository.setForceDarkWeb(enabled)
             _effects.tryEmit(BrowserEffect.WebApplyForceDark(enabled))
+        }
+    }
+
+    fun setPageZoomPercent(percent: Int) {
+        val clamped = ((percent + 5) / 10 * 10).coerceIn(50, 200)
+        viewModelScope.launch {
+            repository.setPageZoomPercent(clamped)
+            _effects.tryEmit(BrowserEffect.WebApplyPageZoom(clamped))
         }
     }
 

@@ -165,6 +165,7 @@ import com.example.ui.components.sharePerisaiRecording
 import com.example.ui.screens.ReaderModeOverlay
 import com.example.ui.screens.StartPage
 import com.example.ui.theme.PerisaiTheme
+import com.example.widget.PerisaiWidgetUpdater
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -260,9 +261,18 @@ class MainActivity : ComponentActivity() {
         handleIncomingViewIntent(intent)
     }
 
+    override fun onStop() {
+        super.onStop()
+        PerisaiWidgetUpdater.refreshAll(applicationContext)
+    }
+
     private fun handleIncomingViewIntent(incoming: Intent?) {
         val action = incoming?.action ?: return
         when (action) {
+            ACTION_SHORTCUT_QUICK_SEARCH -> {
+                viewModel.openOmniboxEditor()
+                return
+            }
             ACTION_SHORTCUT_NEW_INCOGNITO -> {
                 viewModel.createNewTab(isIncognito = true)
                 return
@@ -273,6 +283,24 @@ class MainActivity : ComponentActivity() {
             }
             ACTION_SHORTCUT_OPEN_DOWNLOADS -> {
                 viewModel.openSheet(ActiveSheet.DOWNLOADS)
+                return
+            }
+            ACTION_SHORTCUT_OPEN_SHIELD -> {
+                viewModel.openSheet(ActiveSheet.SHIELD)
+                return
+            }
+            ACTION_SHORTCUT_OPEN_SPLIT_VIEW -> {
+                if (!viewModel.uiState.value.isSplitViewActive) {
+                    viewModel.toggleSplitView()
+                }
+                return
+            }
+            ACTION_SHORTCUT_OPEN_LOCAL_HTML -> {
+                viewModel.openLocalHtmlPicker()
+                return
+            }
+            ACTION_SHORTCUT_OPEN_FLOATING_OVERLAY -> {
+                viewModel.launchSystemFloatingWindow()
                 return
             }
         }
@@ -287,9 +315,14 @@ class MainActivity : ComponentActivity() {
     }
 
     companion object {
-        private const val ACTION_SHORTCUT_NEW_INCOGNITO = "com.perisaibrowser.action.NEW_INCOGNITO_TAB"
+        private const val ACTION_SHORTCUT_QUICK_SEARCH = PerisaiWidgetUpdater.ACTION_QUICK_SEARCH
+        private const val ACTION_SHORTCUT_NEW_INCOGNITO = PerisaiWidgetUpdater.ACTION_NEW_INCOGNITO
         private const val ACTION_SHORTCUT_NEW_TAB = "com.perisaibrowser.action.NEW_TAB"
         private const val ACTION_SHORTCUT_OPEN_DOWNLOADS = "com.perisaibrowser.action.OPEN_DOWNLOADS"
+        private const val ACTION_SHORTCUT_OPEN_SHIELD = PerisaiWidgetUpdater.ACTION_OPEN_SHIELD
+        private const val ACTION_SHORTCUT_OPEN_SPLIT_VIEW = PerisaiWidgetUpdater.ACTION_OPEN_SPLIT_VIEW
+        private const val ACTION_SHORTCUT_OPEN_LOCAL_HTML = PerisaiWidgetUpdater.ACTION_OPEN_LOCAL_HTML
+        private const val ACTION_SHORTCUT_OPEN_FLOATING_OVERLAY = PerisaiWidgetUpdater.ACTION_OPEN_FLOATING_OVERLAY
     }
 }
 
@@ -1079,6 +1112,7 @@ private fun PerisaiBrowserApp(
                 is BrowserEffect.WebClearFind -> webViewPool.clearFind(effect.tabId)
                 is BrowserEffect.WebExtractReader -> webViewPool.extractReader(effect.tabId)
                 is BrowserEffect.WebApplyForceDark -> webViewPool.applyForceDark(effect.enabled)
+                is BrowserEffect.WebApplyPageZoom -> webViewPool.applyPageZoom(effect.percent)
                 is BrowserEffect.EnqueueDownload -> {
                     viewModel.onDownloadRequested(effect.request)
                 }
@@ -2009,7 +2043,9 @@ private fun PerisaiBrowserApp(
                             viewModel.launchSystemFloatingWindow()
                         }
                     },
-                    onEnterPipMode = viewModel::requestPipMode
+                    onEnterPipMode = viewModel::requestPipMode,
+                    pageZoomPercent = state.privacySettings.pageZoomPercent,
+                    onPageZoomChange = viewModel::setPageZoomPercent
                 )
 
                 ActiveSheet.USERSCRIPTS -> UserScriptsSheet(
@@ -2080,6 +2116,10 @@ private fun PerisaiBrowserApp(
                                 snackbarHostState.showSnackbar("Gagal menghapus video.")
                             }
                         }
+                    },
+                    onOpenExportGuide = {
+                        viewModel.closeSheet()
+                        showVideoExportGuide = true
                     }
                 )
 
@@ -2110,6 +2150,7 @@ private fun PerisaiBrowserApp(
                     onAutoHideToolbarChange = viewModel::setAutoHideToolbarOnScroll,
                     onToolbarAtTopChange = viewModel::setToolbarAtTop,
                     onForceDarkWebChange = viewModel::setForceDarkWeb,
+                    onPageZoomChange = viewModel::setPageZoomPercent,
                     onBlockSitePermissionsIncognitoChange = viewModel::setBlockSitePermissionsInIncognito,
                     onRecordResolutionChange = viewModel::setRecordResolution,
                     onRecordFpsChange = viewModel::setRecordFps,
@@ -2124,6 +2165,26 @@ private fun PerisaiBrowserApp(
                     onOpenExternalSettings = { isExternalIntentActive = true },
                     onMessage = { msg ->
                         coroutineScope.launch { snackbarHostState.showSnackbar(msg) }
+                    },
+                    canClearSiteData = !activeTab.isNewTab && !activeTab.isLocalFile,
+                    onClearSiteData = viewModel::clearActiveSiteData,
+                    onPinCommandDeckWidget = {
+                        val pinned = PerisaiWidgetUpdater.requestPinCommandDeck(context)
+                        coroutineScope.launch {
+                            snackbarHostState.showSnackbar(
+                                if (pinned) "Permintaan pasang Command Deck dikirim."
+                                else "Tambahkan widget lewat tekan-lama layar utama HP → Widget → Perisai."
+                            )
+                        }
+                    },
+                    onPinQuickDockWidget = {
+                        val pinned = PerisaiWidgetUpdater.requestPinQuickDock(context)
+                        coroutineScope.launch {
+                            snackbarHostState.showSnackbar(
+                                if (pinned) "Permintaan pasang Quick Dock dikirim."
+                                else "Tambahkan widget lewat tekan-lama layar utama HP → Widget → Perisai."
+                            )
+                        }
                     }
                 )
 

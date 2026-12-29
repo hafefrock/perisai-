@@ -20,13 +20,13 @@ enum class SearchEngine(
     val queryPrefix: String,
     val homeUrl: String
 ) {
+    GOOGLE("google", "Google", "https://www.google.com/search?q=", "https://www.google.com"),
     DUCKDUCKGO("ddg", "DuckDuckGo", "https://duckduckgo.com/?q=", "https://duckduckgo.com"),
     BRAVE("brave", "Brave Search", "https://search.brave.com/search?q=", "https://search.brave.com"),
-    STARTPAGE("startpage", "Startpage", "https://www.startpage.com/sp/search?query=", "https://www.startpage.com"),
-    GOOGLE("google", "Google", "https://www.google.com/search?q=", "https://www.google.com");
+    STARTPAGE("startpage", "Startpage", "https://www.startpage.com/sp/search?query=", "https://www.startpage.com");
 
     companion object {
-        fun fromId(id: String?): SearchEngine = entries.firstOrNull { it.id == id } ?: DUCKDUCKGO
+        fun fromId(id: String?): SearchEngine = entries.firstOrNull { it.id == id } ?: GOOGLE
     }
 }
 
@@ -114,12 +114,13 @@ data class PrivacySettings(
     val userAgentPreset: UserAgentPreset = UserAgentPreset.DEFAULT,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val accentColor: AccentColor = AccentColor.BLUE,
-    val searchEngine: SearchEngine = SearchEngine.DUCKDUCKGO,
+    val searchEngine: SearchEngine = SearchEngine.GOOGLE,
     val recordResolution: RecordResolution = RecordResolution.HD_720,
     val recordFps: Int = 30,
     val recordMicAudio: Boolean = false,
     val communityFiltersEnabled: Boolean = true,
-    val hideCookieBanners: Boolean = true
+    val hideCookieBanners: Boolean = true,
+    val pageZoomPercent: Int = 100
 )
 
 class BrowserPreferences(private val context: Context) {
@@ -148,6 +149,7 @@ class BrowserPreferences(private val context: Context) {
         val RECORD_MIC_AUDIO = booleanPreferencesKey("record_mic_audio")
         val COMMUNITY_FILTERS_ENABLED = booleanPreferencesKey("community_filters_enabled")
         val HIDE_COOKIE_BANNERS = booleanPreferencesKey("hide_cookie_banners")
+        val PAGE_ZOOM_PERCENT = intPreferencesKey("page_zoom_percent")
     }
 
     val settingsFlow: Flow<PrivacySettings> = context.perisaiDataStore.data.map { prefs ->
@@ -174,7 +176,8 @@ class BrowserPreferences(private val context: Context) {
             recordFps = (prefs[Keys.RECORD_FPS] ?: 30).let { if (it in listOf(15, 24, 30, 60)) it else 30 },
             recordMicAudio = prefs[Keys.RECORD_MIC_AUDIO] ?: false,
             communityFiltersEnabled = prefs[Keys.COMMUNITY_FILTERS_ENABLED] ?: true,
-            hideCookieBanners = prefs[Keys.HIDE_COOKIE_BANNERS] ?: true
+            hideCookieBanners = prefs[Keys.HIDE_COOKIE_BANNERS] ?: true,
+            pageZoomPercent = (prefs[Keys.PAGE_ZOOM_PERCENT] ?: 100).coerceIn(50, 200)
         )
     }
 
@@ -275,5 +278,10 @@ class BrowserPreferences(private val context: Context) {
 
     suspend fun setHideCookieBanners(enabled: Boolean) {
         context.perisaiDataStore.edit { it[Keys.HIDE_COOKIE_BANNERS] = enabled }
+    }
+
+    suspend fun setPageZoomPercent(percent: Int) {
+        val clamped = percent.coerceIn(50, 200)
+        context.perisaiDataStore.edit { it[Keys.PAGE_ZOOM_PERCENT] = clamped }
     }
 }

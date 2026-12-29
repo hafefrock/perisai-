@@ -149,6 +149,7 @@ class BrowserRepository(
     suspend fun setAutoHideToolbarOnScroll(enabled: Boolean) = preferences.setAutoHideToolbarOnScroll(enabled)
     suspend fun setToolbarAtTop(atTop: Boolean) = preferences.setToolbarAtTop(atTop)
     suspend fun setForceDarkWeb(enabled: Boolean) = preferences.setForceDarkWeb(enabled)
+    suspend fun setPageZoomPercent(percent: Int) = preferences.setPageZoomPercent(percent)
     suspend fun setSitePermission(host: String, permissionType: String, allowed: Boolean) {
         val normalized = host.trim().lowercase().removePrefix("www.")
         if (normalized.isBlank()) return

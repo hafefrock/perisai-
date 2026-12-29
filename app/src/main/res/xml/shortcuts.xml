@@ -1,6 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
     <shortcut
+        android:shortcutId="quick_search"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_search"
+        android:shortcutShortLabel="@string/shortcut_quick_search">
+        <intent
+            android:action="com.perisaibrowser.action.QUICK_SEARCH"
+            android:targetPackage="com.perisaibrowser"
+            android:targetClass="com.example.MainActivity" />
+    </shortcut>
+    <shortcut
         android:shortcutId="new_incognito"
         android:enabled="true"
         android:icon="@drawable/ic_shortcut_incognito"
@@ -11,12 +21,12 @@
             android:targetClass="com.example.MainActivity" />
     </shortcut>
     <shortcut
-        android:shortcutId="new_tab"
+        android:shortcutId="floating_overlay"
         android:enabled="true"
-        android:icon="@drawable/ic_shortcut_new_tab"
-        android:shortcutShortLabel="@string/shortcut_new_tab">
+        android:icon="@drawable/ic_widget_float"
+        android:shortcutShortLabel="@string/shortcut_floating">
         <intent
-            android:action="com.perisaibrowser.action.NEW_TAB"
+            android:action="com.perisaibrowser.action.OPEN_FLOATING_OVERLAY"
             android:targetPackage="com.perisaibrowser"
             android:targetClass="com.example.MainActivity" />
     </shortcut>

@@ -3,6 +3,7 @@ package com.example.ui.components
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -33,9 +34,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.data.local.SearchEngine
 import com.example.ui.theme.LocalPerisaiExtras
 
 /**
@@ -144,7 +148,8 @@ fun FluentOptionChip(
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    leadingDotColor: Color? = null
+    leadingDotColor: Color? = null,
+    leadingIconRes: Int? = null
 ) {
     val extras = LocalPerisaiExtras.current
     val bgColor = if (selected) {
@@ -175,7 +180,13 @@ fun FluentOptionChip(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                if (leadingDotColor != null) {
+                if (leadingIconRes != null) {
+                    Image(
+                        painter = painterResource(id = leadingIconRes),
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                } else if (leadingDotColor != null) {
                     Box(
                         modifier = Modifier
                             .size(10.dp)
@@ -218,4 +229,23 @@ fun fluentMicaBrush(): Brush {
             MaterialTheme.colorScheme.background
         )
     )
+}
+
+fun searchEngineLogoRes(engine: SearchEngine): Int = when (engine) {
+    SearchEngine.GOOGLE -> R.drawable.ic_google_logo
+    SearchEngine.DUCKDUCKGO -> R.drawable.ic_duckduckgo_logo
+    SearchEngine.BRAVE -> R.drawable.ic_brave_logo
+    SearchEngine.STARTPAGE -> R.drawable.ic_startpage_logo
+}
+
+fun quickDialLogoRes(host: String, title: String): Int? {
+    val h = host.lowercase()
+    val t = title.lowercase()
+    return when {
+        h == "google.com" || h.endsWith(".google.com") || t == "google" -> R.drawable.ic_google_logo
+        h == "duckduckgo.com" || h.endsWith(".duckduckgo.com") || t == "duckduckgo" -> R.drawable.ic_duckduckgo_logo
+        h == "search.brave.com" || h == "brave.com" || h.endsWith(".brave.com") || t == "brave search" -> R.drawable.ic_brave_logo
+        h == "startpage.com" || h.endsWith(".startpage.com") || t == "startpage" -> R.drawable.ic_startpage_logo
+        else -> null
+    }
 }

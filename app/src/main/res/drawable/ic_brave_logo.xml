@@ -1,0 +1,36 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Brave orange geometric shield base -->
+    <path
+        android:fillColor="#FB542B"
+        android:pathData="M12,1.2L16.5,2.6L19.6,5.6L21.3,8.9L19.4,17.2L12,22.8L4.6,17.2L2.7,8.9L4.4,5.6L7.5,2.6Z" />
+    <!-- Subtle deeper side facet -->
+    <path
+        android:fillColor="#E13F1B"
+        android:pathData="M12,1.2L16.5,2.6L19.6,5.6L21.3,8.9L19.4,17.2L12,22.8Z" />
+    <!-- White geometric lion brow/eyes/snout -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M12,5.3L16.4,6.9L15.4,9.8L13.5,11.6L14.5,14.8L12,17.7L9.5,14.8L10.5,11.6L8.6,9.8L7.6,6.9Z" />
+    <!-- Orange eye notches -->
+    <path
+        android:fillColor="#FB542B"
+        android:pathData="M8.5,8.7L11.1,9.7L9.6,10.9Z" />
+    <path
+        android:fillColor="#E13F1B"
+        android:pathData="M15.5,8.7L12.9,9.7L14.4,10.9Z" />
+    <!-- Orange nose bridge & snout triangle -->
+    <path
+        android:fillColor="#FB542B"
+        android:pathData="M12,12.6L13.4,13.6L12,14.9L10.6,13.6Z" />
+    <!-- Crisp white upper mane highlight -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M7.6,6.9L6.1,8.3L7.2,11.5L9.1,10.1Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M16.4,6.9L17.9,8.3L16.8,11.5L14.9,10.1Z" />
+</vector>

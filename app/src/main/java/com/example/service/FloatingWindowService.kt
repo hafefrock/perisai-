@@ -491,7 +491,7 @@ class FloatingWindowService : Service() {
     companion object {
         private const val CHANNEL_ID = "perisai_floating_window"
         private const val NOTIFICATION_ID = 4422
-        private const val DEFAULT_URL = "https://duckduckgo.com"
+        private const val DEFAULT_URL = "https://www.google.com"
         private const val REQ_OPEN = 201
         private const val REQ_STOP = 202
 

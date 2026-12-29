@@ -221,6 +221,7 @@ sealed interface BrowserEffect {
     data class WebClearFind(val tabId: String) : BrowserEffect
     data class WebExtractReader(val tabId: String) : BrowserEffect
     data class WebApplyForceDark(val enabled: Boolean) : BrowserEffect
+    data class WebApplyPageZoom(val percent: Int) : BrowserEffect
     data class EnqueueDownload(val request: DownloadRequestPayload) : BrowserEffect
     data class OpenDownloadedFile(val systemDownloadId: Long, val mimeType: String) : BrowserEffect
     data class OpenSystemDownloads(val dummy: Boolean = true) : BrowserEffect

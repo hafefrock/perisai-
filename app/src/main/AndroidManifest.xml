@@ -85,6 +85,30 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="User-initiated resizable floating browser overlay window." />
         </service>
+
+        <receiver
+            android:name=".widget.PerisaiCommandDeckWidget"
+            android:exported="true"
+            android:label="@string/widget_deck_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_command_deck_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.PerisaiQuickDockWidget"
+            android:exported="true"
+            android:label="@string/widget_dock_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_quick_dock_info" />
+        </receiver>
     </application>
 
 </manifest>

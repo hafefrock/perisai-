@@ -17,6 +17,15 @@
     <string name="shortcut_incognito">Incognito</string>
     <string name="shortcut_new_tab">Tab Baru</string>
     <string name="shortcut_downloads">Unduhan</string>
+    <string name="shortcut_quick_search">Cari Cepat</string>
+    <string name="shortcut_floating">Float Luar</string>
+    <string name="widget_deck_label">Perisai Command Deck</string>
+    <string name="widget_deck_description">Pusat kendali privasi: statistik blokir, cari cepat, Incognito, Float Luar, Split View, HTML Lokal, dan pintasan situs.</string>
+    <string name="widget_dock_label">Perisai Quick Dock</string>
+    <string name="widget_dock_description">Bilah cari ringkas dengan penghitung blokir langsung, Incognito, dan jendela mengambang.</string>
+    <string name="widget_search_desc">Cari di Perisai</string>
+    <string name="widget_split_label">Split View</string>
+    <string name="widget_html_label">HTML Lokal</string>
     <string name="keep_alive_channel_name">Layanan Latar Belakang</string>
     <string name="keep_alive_notif_title">Perisai Aktif</string>
     <string name="floating_window_channel_name">Jendela Mengambang</string>

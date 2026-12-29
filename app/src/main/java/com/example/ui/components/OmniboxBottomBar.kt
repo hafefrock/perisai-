@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -72,6 +73,8 @@ import androidx.compose.ui.unit.sp
 import com.example.data.local.BookmarkEntry
 import com.example.data.local.HistoryEntry
 import com.example.data.local.SearchEngine
+import androidx.compose.ui.res.painterResource
+import com.example.R
 import com.example.engine.UrlSafety
 import com.example.ui.BrowserTab
 import com.example.ui.theme.LocalPerisaiExtras
@@ -565,6 +568,7 @@ fun OmniboxEditorOverlay(
                             title = input.trim(),
                             subtitle = searchEngine.label,
                             icon = Icons.Outlined.Search,
+                            iconRes = searchEngineLogoRes(searchEngine),
                             onClick = { onSubmit(input) }
                         )
                     }
@@ -617,6 +621,7 @@ private fun SuggestionRow(
     title: String,
     subtitle: String,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
+    iconRes: Int? = null,
     onClick: () -> Unit
 ) {
     val extras = LocalPerisaiExtras.current
@@ -636,12 +641,20 @@ private fun SuggestionRow(
                 .border(1.dp, extras.cardBorder, RoundedCornerShape(6.dp)),
             contentAlignment = Alignment.Center
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(17.dp)
-            )
+            if (iconRes != null) {
+                Image(
+                    painter = painterResource(id = iconRes),
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+            } else {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(17.dp)
+                )
+            }
         }
         Column(modifier = Modifier.weight(1f)) {
             Text(

@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -41,14 +42,18 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.data.local.BookmarkEntry
 import com.example.data.local.SearchEngine
 import com.example.ui.components.fluentMicaBrush
+import com.example.ui.components.quickDialLogoRes
+import com.example.ui.components.searchEngineLogoRes
 import com.example.ui.theme.LocalPerisaiExtras
 
 @Composable
@@ -136,10 +141,9 @@ fun StartPage(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Search,
-                                    contentDescription = "Cari",
-                                    tint = MaterialTheme.colorScheme.primary,
+                                Image(
+                                    painter = painterResource(id = searchEngineLogoRes(searchEngine)),
+                                    contentDescription = searchEngine.label,
                                     modifier = Modifier.size(20.dp)
                                 )
                                 Text(
@@ -422,14 +426,26 @@ private fun QuickDialTile(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(7.dp)
     ) {
+        val brandLogoRes = quickDialLogoRes(bookmark.host, bookmark.title)
+        val isWhiteLogoTile = brandLogoRes == R.drawable.ic_google_logo
         Box(
             modifier = Modifier
                 .size(44.dp)
                 .clip(RoundedCornerShape(8.dp))
-                .background(Color(bookmark.accentHex)),
+                .background(if (brandLogoRes != null) Color.White else Color(bookmark.accentHex))
+                .then(
+                    if (brandLogoRes != null) Modifier.border(1.dp, extras.cardBorder, RoundedCornerShape(8.dp))
+                    else Modifier
+                ),
             contentAlignment = Alignment.Center
         ) {
-            if (bookmark.title.isBlank()) {
+            if (brandLogoRes != null) {
+                Image(
+                    painter = painterResource(id = brandLogoRes),
+                    contentDescription = bookmark.title,
+                    modifier = Modifier.size(if (isWhiteLogoTile) 24.dp else 28.dp)
+                )
+            } else if (bookmark.title.isBlank()) {
                 Icon(
                     imageVector = Icons.Outlined.Public,
                     contentDescription = bookmark.host,

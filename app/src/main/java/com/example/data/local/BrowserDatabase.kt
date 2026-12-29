@@ -88,10 +88,10 @@ abstract class BrowserDatabase : RoomDatabase() {
 
         private fun defaultBookmarks(): List<BookmarkEntry> = listOf(
             BookmarkEntry(
-                title = "DuckDuckGo",
-                url = "https://duckduckgo.com",
-                host = "duckduckgo.com",
-                accentHex = 0xFFDE5833,
+                title = "Google",
+                url = "https://www.google.com",
+                host = "google.com",
+                accentHex = 0xFFFFFFFF,
                 isPinned = true
             ),
             BookmarkEntry(

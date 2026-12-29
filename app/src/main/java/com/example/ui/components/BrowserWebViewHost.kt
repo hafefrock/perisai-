@@ -11,6 +11,7 @@ import android.os.Looper
 import android.os.Message
 import android.os.SystemClock
 import android.view.ActionMode
+import android.view.HapticFeedbackConstants
 import android.view.Menu
 import android.view.MenuItem
 import android.view.MotionEvent
@@ -22,6 +23,7 @@ import android.webkit.GeolocationPermissions
 import android.webkit.PermissionRequest
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -99,6 +101,35 @@ class WebViewPool(
     private val localProjects = ConcurrentHashMap<String, LocalProjectBundle>()
     private val pendingLocalProjectUrl = ConcurrentHashMap<String, String>()
     private val userScriptsRef = AtomicReference<List<UserScriptEntry>>(emptyList())
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val revealRunnables = mutableMapOf<String, Runnable>()
+    private val lastRequestedUrl = ConcurrentHashMap<String, String>()
+    private val factoryInitiatedLoad = ConcurrentHashMap<String, Pair<String, Long>>()
+
+    private fun isSameDocument(urlA: String?, urlB: String?): Boolean {
+        if (urlA.isNullOrBlank() || urlB.isNullOrBlank()) return false
+        return urlA.substringBefore('#') == urlB.substringBefore('#')
+    }
+
+    private fun revealWebView(tabId: String, wv: WebView?) {
+        revealRunnables.remove(tabId)?.let { mainHandler.removeCallbacks(it) }
+        if (wv != null && wv.visibility != View.VISIBLE) {
+            wv.visibility = View.VISIBLE
+        }
+    }
+
+    private fun hideUntilCommit(tabId: String, wv: WebView) {
+        revealRunnables.remove(tabId)?.let { mainHandler.removeCallbacks(it) }
+        wv.visibility = View.INVISIBLE
+        val fallback = Runnable {
+            revealRunnables.remove(tabId)
+            if (wv.visibility != View.VISIBLE) {
+                wv.visibility = View.VISIBLE
+            }
+        }
+        revealRunnables[tabId] = fallback
+        mainHandler.postDelayed(fallback, 1800L)
+    }
 
     fun updateUserScripts(scripts: List<UserScriptEntry>) {
         userScriptsRef.set(scripts)
@@ -173,23 +204,61 @@ class WebViewPool(
                 }
             }
 
-            // Native pull-to-refresh only when truly at top (zero inner-scroll hijacking)
+            // Intentional pull-to-refresh only when truly at top and not dragging an inner container
             val density = context.resources.displayMetrics.density
-            val startPullPx = 48f * density
-            val triggerPx = 120f * density
+            val startPullPx = 88f * density
+            val minTriggerPx = 190f * density
+            val cancelUpPx = -12f * density
+            val cancelHorizontalMinPx = 16f * density
             var startY = 0f
             var startX = 0f
+            var lastMoveY = 0f
+            var lastMoveDeltaY = 0f
+            var downTimeMs = 0L
+            var lastPullRefreshMs = 0L
+            var gestureToken = 0
+            var innerScrollActive = false
             var pulling = false
             var pullRatio = 0f
+            var thresholdHapticSent = false
+
+            fun resetPullIndicator() {
+                if (pullRatio > 0f || lastReportedPull > 0f) {
+                    pullRatio = 0f
+                    lastReportedPull = 0f
+                    onPullProgress(0f)
+                }
+                thresholdHapticSent = false
+            }
+
             setOnTouchListener { v, event ->
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
                         userDragging = true
-                        if (!v.canScrollVertically(-1) && event.pointerCount == 1) {
+                        downTimeMs = SystemClock.uptimeMillis()
+                        gestureToken++
+                        innerScrollActive = false
+                        thresholdHapticSent = false
+                        lastMoveY = event.rawY
+                        lastMoveDeltaY = 0f
+                        if (v.scrollY == 0 && !v.canScrollVertically(-1) && event.pointerCount == 1) {
                             startY = event.rawY
                             startX = event.rawX
                             pulling = true
                             pullRatio = 0f
+                            // Detect whether the touch starts inside a scrolled inner overflow container
+                            val token = gestureToken
+                            val cssX = (event.x / density).toInt()
+                            val cssY = (event.y / density).toInt()
+                            (v as? WebView)?.evaluateJavascript(
+                                "(function(){var el=document.elementFromPoint($cssX,$cssY);while(el){if(el.scrollTop>1){var st=window.getComputedStyle(el);if(st&&(st.overflowY==='auto'||st.overflowY==='scroll'||st.overflowY==='overlay'))return true;}el=el.parentElement;}return false;})();"
+                            ) { result ->
+                                if (token == gestureToken && result == "true") {
+                                    innerScrollActive = true
+                                    pulling = false
+                                    resetPullIndicator()
+                                }
+                            }
                         } else {
                             pulling = false
                         }
@@ -197,58 +266,75 @@ class WebViewPool(
                     }
                     MotionEvent.ACTION_POINTER_DOWN -> {
                         // Never hijack multi-touch pinch-to-zoom gestures
-                        if (pullRatio > 0f) {
-                            pullRatio = 0f
-                            lastReportedPull = 0f
-                            onPullProgress(0f)
-                        }
+                        resetPullIndicator()
                         pulling = false
                         false
                     }
                     MotionEvent.ACTION_MOVE -> {
-                        if (!pulling || event.pointerCount > 1) return@setOnTouchListener false
-                        if (v.canScrollVertically(-1)) {
+                        if (!pulling || innerScrollActive || event.pointerCount > 1) return@setOnTouchListener false
+                        if (v.scrollY > 0 || v.canScrollVertically(-1)) {
                             pulling = false
-                            if (pullRatio > 0f) {
-                                pullRatio = 0f
-                                lastReportedPull = 0f
-                                onPullProgress(0f)
-                            }
+                            resetPullIndicator()
                             return@setOnTouchListener false
                         }
                         val dy = event.rawY - startY
                         val dx = abs(event.rawX - startX)
-                        if (dy <= 0f || dx > dy * 0.8f) {
-                            if (pullRatio > 0f) {
-                                pullRatio = 0f
-                                lastReportedPull = 0f
-                                onPullProgress(0f)
-                            }
-                            if (dx > startPullPx) pulling = false
+                        lastMoveDeltaY = event.rawY - lastMoveY
+                        lastMoveY = event.rawY
+
+                        // Cancel permanently if user scrolled upward first or swiped diagonally/horizontally
+                        if (dy < cancelUpPx || (dx > cancelHorizontalMinPx && dx > dy * 0.45f)) {
+                            pulling = false
+                            resetPullIndicator()
+                            return@setOnTouchListener false
+                        }
+                        if (dy <= startPullPx) {
+                            resetPullIndicator()
                             false
-                        } else if (dy > startPullPx) {
-                            pullRatio = ((dy - startPullPx) / triggerPx).coerceIn(0f, 1.25f)
+                        } else {
+                            val now = SystemClock.uptimeMillis()
+                            if (now - lastPullRefreshMs < 1500L) {
+                                resetPullIndicator()
+                                pulling = false
+                                return@setOnTouchListener false
+                            }
+                            val effectiveTriggerPx = maxOf(minTriggerPx, v.height * 0.24f)
+                            pullRatio = ((dy - startPullPx) / effectiveTriggerPx).coerceIn(0f, 1.15f)
+                            if (pullRatio >= 1f && !thresholdHapticSent) {
+                                thresholdHapticSent = true
+                                v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            } else if (pullRatio < 0.92f) {
+                                thresholdHapticSent = false
+                            }
                             if (abs(pullRatio - lastReportedPull) >= 0.04f || pullRatio >= 1f) {
                                 lastReportedPull = pullRatio
                                 onPullProgress(pullRatio)
                             }
                             true
-                        } else {
-                            false
                         }
                     }
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                         userDragging = false
-                        lastTouchEndMs = SystemClock.uptimeMillis()
-                        if (pulling && pullRatio >= 1f && event.actionMasked == MotionEvent.ACTION_UP) {
+                        val now = SystemClock.uptimeMillis()
+                        lastTouchEndMs = now
+                        val heldLongEnough = (now - downTimeMs) >= 220L
+                        val notCancelingUp = lastMoveDeltaY >= -4f * density
+                        val cooldownPassed = (now - lastPullRefreshMs) >= 1500L
+                        if (
+                            pulling &&
+                            !innerScrollActive &&
+                            pullRatio >= 1f &&
+                            heldLongEnough &&
+                            notCancelingUp &&
+                            cooldownPassed &&
+                            event.actionMasked == MotionEvent.ACTION_UP
+                        ) {
+                            lastPullRefreshMs = now
                             onPullRefresh(tab.id)
                         }
-                        if (pullRatio > 0f || lastReportedPull > 0f) {
-                            lastReportedPull = 0f
-                            onPullProgress(0f)
-                        }
+                        resetPullIndicator()
                         pulling = false
-                        pullRatio = 0f
+                        innerScrollActive = false
                         false
                     }
                     else -> false
@@ -300,6 +386,7 @@ class WebViewPool(
                 builtInZoomControls = true
                 displayZoomControls = false
                 setSupportZoom(true)
+                textZoom = currentSettings.pageZoomPercent.coerceIn(50, 200)
                 // Harden WebView against local file/content injection & pop-up ad abuse
                 allowFileAccess = false
                 allowContentAccess = false
@@ -406,7 +493,35 @@ class WebViewPool(
                     )
                 }
 
+                override fun onPageCommitVisible(view: WebView?, url: String?) {
+                    super.onPageCommitVisible(view, url)
+                    revealWebView(tab.id, view)
+                }
+
+                override fun onReceivedError(
+                    view: WebView?,
+                    request: WebResourceRequest?,
+                    error: WebResourceError?
+                ) {
+                    super.onReceivedError(view, request, error)
+                    if (request?.isForMainFrame == true) {
+                        revealWebView(tab.id, view)
+                    }
+                }
+
+                override fun onReceivedHttpError(
+                    view: WebView?,
+                    request: WebResourceRequest?,
+                    errorResponse: WebResourceResponse?
+                ) {
+                    super.onReceivedHttpError(view, request, errorResponse)
+                    if (request?.isForMainFrame == true) {
+                        revealWebView(tab.id, view)
+                    }
+                }
+
                 override fun onPageFinished(view: WebView?, url: String?) {
+                    revealWebView(tab.id, view)
                     val safeUrl = url.orEmpty()
                     pageUrls[tab.id] = safeUrl
                     val host = UrlSafety.extractHost(safeUrl)
@@ -569,6 +684,10 @@ class WebViewPool(
         if (webView.settings.userAgentString != targetUa) {
             webView.settings.userAgentString = targetUa
         }
+        val targetZoom = settings.pageZoomPercent.coerceIn(50, 200)
+        if (webView.settings.textZoom != targetZoom) {
+            webView.settings.textZoom = targetZoom
+        }
         CookieManager.getInstance()
             .setAcceptThirdPartyCookies(webView, !settings.blockThirdPartyCookies && !tab.isIncognito)
     }
@@ -608,9 +727,26 @@ class WebViewPool(
         webViews[tabId]?.reload()
     }
 
-    fun loadUrl(tabId: String, url: String) {
-        if (!UrlSafety.isSafeWebUrl(url) || url == PERISAI_NEWTAB_URL) return
+    fun prepareSurfaceForTab(tab: BrowserTab, wv: WebView) {
+        if (tab.isNewTab || tab.isLocalFile || !UrlSafety.isSafeWebUrl(tab.url)) return
+        val currentWvUrl = wv.url
+        val lastTracked = pageUrls[tab.id]
+        val requested = lastRequestedUrl[tab.id]
+        val needsImmediateLoad = tab.isLoading &&
+            !isSameDocument(currentWvUrl, tab.url) &&
+            !isSameDocument(lastTracked, tab.url) &&
+            !isSameDocument(requested, tab.url)
+        if (needsImmediateLoad) {
+            factoryInitiatedLoad[tab.id] = tab.url to SystemClock.uptimeMillis()
+            performLoadUrl(tab.id, wv, tab.url)
+        } else if (!tab.isLoading) {
+            revealWebView(tab.id, wv)
+        }
+    }
+
+    private fun performLoadUrl(tabId: String, wv: WebView, url: String) {
         pageUrls[tabId] = url
+        lastRequestedUrl[tabId] = url
         if (!UrlSafety.isLocalHtmlUri(url)) {
             localProjects.remove(tabId)
             pendingLocalProjectUrl.remove(tabId)
@@ -619,9 +755,29 @@ class WebViewPool(
             }
         }
         pageHosts[tabId] = UrlSafety.extractHost(url)
+        wv.stopLoading()
+        val prevUrl = wv.url
+        if (!prevUrl.isNullOrBlank() && prevUrl != "about:blank" && !isSameDocument(prevUrl, url)) {
+            hideUntilCommit(tabId, wv)
+        }
         val headers = gpcHeaders(getSettings())
-        val wv = webViews[tabId] ?: return
         if (headers.isNotEmpty()) wv.loadUrl(url, headers) else wv.loadUrl(url)
+    }
+
+    fun loadUrl(tabId: String, url: String) {
+        if (!UrlSafety.isSafeWebUrl(url) || url == PERISAI_NEWTAB_URL) return
+        val initiated = factoryInitiatedLoad.remove(tabId)
+        if (initiated != null && initiated.first == url && SystemClock.uptimeMillis() - initiated.second < 1500L) {
+            return
+        }
+        val wv = webViews[tabId]
+        if (wv == null) {
+            pageUrls[tabId] = url
+            lastRequestedUrl[tabId] = url
+            pageHosts[tabId] = UrlSafety.extractHost(url)
+            return
+        }
+        performLoadUrl(tabId, wv, url)
     }
 
     fun loadLocalHtml(tabId: String, html: String, baseUrl: String) {
@@ -653,15 +809,22 @@ class WebViewPool(
     }
 
     fun goBack(tabId: String) {
-        webViews[tabId]?.takeIf { it.canGoBack() }?.goBack()
+        webViews[tabId]?.let { wv ->
+            revealWebView(tabId, wv)
+            if (wv.canGoBack()) wv.goBack()
+        }
     }
 
     fun goForward(tabId: String) {
-        webViews[tabId]?.takeIf { it.canGoForward() }?.goForward()
+        webViews[tabId]?.let { wv ->
+            revealWebView(tabId, wv)
+            if (wv.canGoForward()) wv.goForward()
+        }
     }
 
     fun reload(tabId: String) {
         val wv = webViews[tabId] ?: return
+        revealWebView(tabId, wv)
         val headers = gpcHeaders(getSettings())
         val currentUrl = wv.url
         if (headers.isNotEmpty() && !currentUrl.isNullOrBlank() && UrlSafety.isSafeWebUrl(currentUrl) && currentUrl != PERISAI_NEWTAB_URL) {
@@ -672,7 +835,10 @@ class WebViewPool(
     }
 
     fun stop(tabId: String) {
-        webViews[tabId]?.stopLoading()
+        webViews[tabId]?.let { wv ->
+            wv.stopLoading()
+            revealWebView(tabId, wv)
+        }
     }
 
     fun findAll(tabId: String, query: String) {
@@ -710,6 +876,15 @@ class WebViewPool(
         }
     }
 
+    fun applyPageZoom(percent: Int) {
+        val clamped = percent.coerceIn(50, 200)
+        webViews.values.forEach { wv ->
+            if (wv.settings.textZoom != clamped) {
+                wv.settings.textZoom = clamped
+            }
+        }
+    }
+
     fun evaluateJs(tabId: String, script: String) {
         val wv = webViews[tabId] ?: return
         wv.evaluateJavascript(script) { result ->
@@ -719,6 +894,9 @@ class WebViewPool(
     }
 
     fun destroyTab(tabId: String) {
+        revealRunnables.remove(tabId)?.let { mainHandler.removeCallbacks(it) }
+        lastRequestedUrl.remove(tabId)
+        factoryInitiatedLoad.remove(tabId)
         frameExporter?.cancel(tabIdOnly = tabId)
         pageHosts.remove(tabId)
         pageUrls.remove(tabId)
@@ -737,6 +915,9 @@ class WebViewPool(
      */
     fun wipeIncognitoData(tabIds: List<String>) {
         tabIds.forEach { tabId ->
+            revealRunnables.remove(tabId)?.let { mainHandler.removeCallbacks(it) }
+            lastRequestedUrl.remove(tabId)
+            factoryInitiatedLoad.remove(tabId)
             frameExporter?.cancel(tabIdOnly = tabId)
             pageHosts.remove(tabId)
             pageUrls.remove(tabId)
@@ -785,6 +966,7 @@ fun BrowserWebViewSurface(
                 val wv = pool.getOrCreate(tab)
                 (wv.parent as? ViewGroup)?.removeView(wv)
                 wv.tag = tab.id
+                pool.prepareSurfaceForTab(tab, wv)
                 wv.onResume()
                 wv
             },

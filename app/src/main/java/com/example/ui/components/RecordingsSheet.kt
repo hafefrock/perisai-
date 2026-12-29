@@ -43,6 +43,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -165,7 +166,8 @@ fun RecordingsSheet(
     onRefresh: () -> Unit,
     onPlay: (RecordedVideoItem) -> Unit,
     onShare: (RecordedVideoItem) -> Unit,
-    onDelete: (RecordedVideoItem) -> Unit
+    onDelete: (RecordedVideoItem) -> Unit,
+    onOpenExportGuide: (() -> Unit)? = null
 ) {
     val dateFmt = SimpleDateFormat("dd MMM • HH:mm", Locale.forLanguageTag("id-ID"))
 
@@ -188,6 +190,14 @@ fun RecordingsSheet(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
+            if (onOpenExportGuide != null) {
+                TextButton(
+                    onClick = onOpenExportGuide,
+                    modifier = Modifier.testTag("recordings_export_guide_button")
+                ) {
+                    Text("Panduan MP4", maxLines = 1)
+                }
+            }
             IconButton(
                 onClick = onRefresh,
                 modifier = Modifier.testTag("recordings_refresh_button")

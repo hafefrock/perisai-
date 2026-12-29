@@ -1,5 +1,10 @@
 package com.example.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -30,6 +35,7 @@ import androidx.compose.material.icons.outlined.AddToHomeScreen
 import androidx.compose.material.icons.outlined.BatteryChargingFull
 import androidx.compose.material.icons.outlined.BookmarkAdd
 import androidx.compose.material.icons.outlined.Bookmarks
+import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.ContentCopy
@@ -51,6 +57,7 @@ import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PictureInPictureAlt
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Share
@@ -58,6 +65,7 @@ import androidx.compose.material.icons.outlined.Splitscreen
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material.icons.outlined.Videocam
+import androidx.compose.material.icons.outlined.ZoomIn
 import androidx.compose.material.icons.rounded.BookmarkAdded
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -71,9 +79,11 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -89,6 +99,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.data.local.AccentColor
 import com.example.data.local.BookmarkEntry
 import com.example.data.local.HistoryEntry
@@ -146,9 +157,16 @@ fun OverflowMenuSheet(
     onToggleSplitView: () -> Unit = {},
     onToggleFloatingWindow: () -> Unit = {},
     onToggleSystemFloatingWindow: () -> Unit = {},
-    onEnterPipMode: () -> Unit = {}
+    onEnterPipMode: () -> Unit = {},
+    pageZoomPercent: Int = 100,
+    onPageZoomChange: (Int) -> Unit = {}
 ) {
     val extras = LocalPerisaiExtras.current
+    val isWebPage = !tab.isNewTab && !tab.isLocalFile
+    val anyMultitaskingActive = isSplitViewActive || isFloatingWindowActive || isSystemFloatingActive
+    var showMultitasking by remember(anyMultitaskingActive) { mutableStateOf(anyMultitaskingActive) }
+    var showTools by remember(isRecordingTab, isRecorderOpen) { mutableStateOf(isRecordingTab || isRecorderOpen) }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -163,193 +181,340 @@ fun OverflowMenuSheet(
             color = MaterialTheme.colorScheme.onSurface
         )
 
-        // Windows 11 Quick Settings style 4-column flat bordered grid
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            MenuTile(Icons.Outlined.Add, "Tab Baru", onNewTab, Modifier.weight(1f))
-            MenuTile(Icons.Rounded.VisibilityOff, "Incognito", onNewIncognitoTab, Modifier.weight(1f))
-            MenuTile(
-                icon = if (isBookmarked) Icons.Rounded.BookmarkAdded else Icons.Outlined.BookmarkAdd,
-                label = if (isBookmarked) "Tersimpan" else "Markah",
-                onClick = onToggleBookmark,
-                enabled = !tab.isNewTab && !tab.isLocalFile,
-                active = isBookmarked,
-                modifier = Modifier.weight(1f)
-            )
-            MenuTile(Icons.Outlined.Share, "Bagikan", onShare, enabled = !tab.isNewTab && !tab.isLocalFile, modifier = Modifier.weight(1f))
+        // Contextual primary quick-action grid (zero dead buttons, zero duplicate "Markah")
+        if (isWebPage) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                MenuTile(Icons.Outlined.Add, "Tab Baru", onNewTab, Modifier.weight(1f))
+                MenuTile(Icons.Rounded.VisibilityOff, "Incognito", onNewIncognitoTab, Modifier.weight(1f))
+                MenuTile(
+                    icon = if (isBookmarked) Icons.Rounded.BookmarkAdded else Icons.Outlined.BookmarkAdd,
+                    label = if (isBookmarked) "Tersimpan" else "Simpan",
+                    onClick = onToggleBookmark,
+                    active = isBookmarked,
+                    modifier = Modifier.weight(1f)
+                )
+                MenuTile(Icons.Outlined.Share, "Bagikan", onShare, Modifier.weight(1f))
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                MenuTile(Icons.Outlined.Bookmarks, "Markah", onOpenBookmarks, Modifier.weight(1f))
+                MenuTile(Icons.Outlined.History, "Riwayat", onOpenHistory, Modifier.weight(1f))
+                MenuTile(Icons.Outlined.Download, "Unduhan", onOpenDownloads, Modifier.weight(1f))
+                MenuTile(
+                    icon = Icons.Outlined.DesktopWindows,
+                    label = if (tab.isDesktopMode) "Mobile" else "Desktop",
+                    onClick = onToggleDesktopMode,
+                    active = tab.isDesktopMode,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        } else if (tab.isLocalFile) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                MenuTile(Icons.Outlined.Add, "Tab Baru", onNewTab, Modifier.weight(1f))
+                MenuTile(Icons.Rounded.VisibilityOff, "Incognito", onNewIncognitoTab, Modifier.weight(1f))
+                MenuTile(Icons.Outlined.Bookmarks, "Markah", onOpenBookmarks, Modifier.weight(1f))
+                MenuTile(Icons.Outlined.History, "Riwayat", onOpenHistory, Modifier.weight(1f))
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                MenuTile(Icons.Outlined.Download, "Unduhan", onOpenDownloads, Modifier.weight(1f))
+                MenuTile(Icons.Outlined.FindInPage, "Cari", onOpenFind, Modifier.weight(1f))
+                MenuTile(Icons.AutoMirrored.Outlined.MenuBook, "Mode Baca", onOpenReader, Modifier.weight(1f))
+                MenuTile(
+                    icon = Icons.Outlined.DesktopWindows,
+                    label = if (tab.isDesktopMode) "Mobile" else "Desktop",
+                    onClick = onToggleDesktopMode,
+                    active = tab.isDesktopMode,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        } else {
+            // Start Page: show only relevant actions cleanly in one balanced row
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                MenuTile(Icons.Outlined.Add, "Tab Baru", onNewTab, Modifier.weight(1f))
+                MenuTile(Icons.Rounded.VisibilityOff, "Incognito", onNewIncognitoTab, Modifier.weight(1f))
+                MenuTile(Icons.Outlined.Bookmarks, "Markah", onOpenBookmarks, Modifier.weight(1f))
+                MenuTile(Icons.Outlined.History, "Riwayat", onOpenHistory, Modifier.weight(1f))
+            }
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            MenuTile(Icons.Outlined.Bookmarks, "Markah", onOpenBookmarks, Modifier.weight(1f))
-            MenuTile(Icons.Outlined.History, "Riwayat", onOpenHistory, Modifier.weight(1f))
-            MenuTile(Icons.Outlined.Download, "Unduhan", onOpenDownloads, Modifier.weight(1f))
-            MenuTile(
-                icon = Icons.AutoMirrored.Outlined.MenuBook,
-                label = "Mode Baca",
-                onClick = onOpenReader,
-                enabled = !tab.isNewTab,
-                modifier = Modifier.weight(1f)
-            )
+        // Chrome-style inline Page Zoom control (50% - 200%, tap % to reset)
+        FluentCard {
+            val isZoomed = pageZoomPercent != 100
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 52.dp)
+                    .padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.ZoomIn,
+                    contentDescription = null,
+                    tint = if (isZoomed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    text = "Zoom",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(
+                    onClick = { onPageZoomChange((pageZoomPercent - 10).coerceAtLeast(50)) },
+                    enabled = pageZoomPercent > 50,
+                    modifier = Modifier.testTag("menu_zoom_out")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Remove,
+                        contentDescription = "Perkecil zoom",
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { onPageZoomChange(100) }
+                        .testTag("menu_zoom_reset")
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(
+                                if (isZoomed) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                            )
+                            .border(
+                                width = 1.dp,
+                                color = if (isZoomed) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+                                else extras.cardBorder,
+                                shape = RoundedCornerShape(6.dp)
+                            )
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                    ) {
+                        Text(
+                            text = "$pageZoomPercent%",
+                            style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
+                            color = if (isZoomed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = { onPageZoomChange((pageZoomPercent + 10).coerceAtMost(200)) },
+                    enabled = pageZoomPercent < 200,
+                    modifier = Modifier.testTag("menu_zoom_in")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Add,
+                        contentDescription = "Perbesar zoom",
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            MenuTile(Icons.Outlined.FindInPage, "Cari", onOpenFind, enabled = !tab.isNewTab, modifier = Modifier.weight(1f))
-            MenuTile(
-                icon = Icons.Outlined.DarkMode,
-                label = if (isForceDarkWeb) "Gelap: On" else "Gelap Web",
-                onClick = onToggleForceDark,
-                active = isForceDarkWeb,
-                modifier = Modifier.weight(1f)
-            )
-            MenuTile(
-                icon = Icons.Outlined.DesktopWindows,
-                label = if (tab.isDesktopMode) "Mobile" else "Desktop",
-                onClick = onToggleDesktopMode,
-                active = tab.isDesktopMode,
-                modifier = Modifier.weight(1f)
-            )
-            MenuTile(
-                icon = Icons.Outlined.ContentCopy,
-                label = "Salin",
-                onClick = onCopyUrl,
-                enabled = !tab.isNewTab && !tab.isLocalFile,
-                modifier = Modifier.weight(1f)
-            )
-        }
-
-        // Multitasking row: in-app Split View, In-App Mini Window, System Floating Window, PiP
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            MenuTile(
-                icon = Icons.Outlined.Splitscreen,
-                label = if (isSplitViewActive) "Tutup Split" else "Split View",
-                onClick = onToggleSplitView,
-                active = isSplitViewActive,
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("menu_tile_split_view")
-            )
-            MenuTile(
-                icon = Icons.Outlined.PictureInPictureAlt,
-                label = if (isFloatingWindowActive) "Tutup Mini" else "Mini Win",
-                onClick = onToggleFloatingWindow,
-                active = isFloatingWindowActive,
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("menu_tile_floating_window")
-            )
-            MenuTile(
-                icon = Icons.Outlined.OpenInBrowser,
-                label = if (isSystemFloatingActive) "Tutup Float" else "Float Luar",
-                onClick = onToggleSystemFloatingWindow,
-                active = isSystemFloatingActive,
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("menu_tile_system_floating")
-            )
-            MenuTile(
-                icon = Icons.Outlined.PictureInPictureAlt,
-                label = "Mode PiP",
-                onClick = onEnterPipMode,
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("menu_tile_pip_mode")
-            )
-        }
-
-        Spacer(Modifier.height(2.dp))
-
+        // Essential contextual page actions + Gelap Web switch
         FluentCard {
             var hasPrior = false
-            if (!tab.isNewTab && !tab.isLocalFile) {
+            if (tab.isNewTab) {
+                MenuListRow(
+                    icon = Icons.Outlined.Download,
+                    title = "Unduhan",
+                    onClick = onOpenDownloads
+                )
+                hasPrior = true
+            }
+            if (isWebPage) {
+                MenuListRow(
+                    icon = Icons.Outlined.FindInPage,
+                    title = "Cari di Halaman",
+                    onClick = onOpenFind
+                )
+                HorizontalDivider(color = extras.dividerSubtle)
+                MenuListRow(
+                    icon = Icons.AutoMirrored.Outlined.MenuBook,
+                    title = "Mode Baca",
+                    onClick = onOpenReader
+                )
+                HorizontalDivider(color = extras.dividerSubtle)
+                MenuListRow(
+                    icon = Icons.Outlined.ContentCopy,
+                    title = "Salin Tautan",
+                    onClick = onCopyUrl
+                )
+                HorizontalDivider(color = extras.dividerSubtle)
                 MenuListRow(
                     icon = Icons.Outlined.AddToHomeScreen,
                     title = "Tambah ke Layar Utama",
                     onClick = onPinToHome
                 )
-                HorizontalDivider(color = extras.dividerSubtle)
-                MenuListRow(
-                    icon = Icons.Outlined.DeleteOutline,
-                    title = "Hapus Data Situs",
-                    onClick = onClearSiteData
-                )
                 hasPrior = true
             }
+            if (hasPrior) HorizontalDivider(color = extras.dividerSubtle)
+            SettingSwitchRow(
+                title = "Gelap Web",
+                checked = isForceDarkWeb,
+                onCheckedChange = { onToggleForceDark() }
+            )
             if (hasIncognitoTabs) {
-                if (hasPrior) HorizontalDivider(color = extras.dividerSubtle)
+                HorizontalDivider(color = extras.dividerSubtle)
                 MenuListRow(
                     icon = Icons.Outlined.DeleteSweep,
                     title = "Hapus Semua Sesi Incognito",
                     tint = MaterialTheme.colorScheme.error,
                     onClick = onWipeIncognito
                 )
-                hasPrior = true
             }
-            if (hasPrior) HorizontalDivider(color = extras.dividerSubtle)
-            MenuListRow(
-                icon = Icons.Outlined.Code,
-                title = "Buka HTML / JSX / TSX Lokal",
-                onClick = onOpenLocalHtml
+        }
+
+        // Collapsible Multitasking section
+        FluentCard {
+            ExpandableMenuHeader(
+                icon = Icons.Outlined.Splitscreen,
+                title = "Multitasking",
+                badge = if (anyMultitaskingActive) "Aktif" else null,
+                expanded = showMultitasking,
+                onClick = { showMultitasking = !showMultitasking },
+                modifier = Modifier.testTag("menu_section_multitasking")
             )
-            HorizontalDivider(color = extras.dividerSubtle)
-            MenuListRow(
-                icon = Icons.Outlined.FolderOpen,
-                title = "Buka Folder Proyek",
-                onClick = onOpenLocalFolder
+            AnimatedVisibility(
+                visible = showMultitasking,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut()
+            ) {
+                Column {
+                    HorizontalDivider(color = extras.dividerSubtle)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        MenuTile(
+                            icon = Icons.Outlined.Splitscreen,
+                            label = if (isSplitViewActive) "Tutup Split" else "Split View",
+                            onClick = onToggleSplitView,
+                            active = isSplitViewActive,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("menu_tile_split_view")
+                        )
+                        MenuTile(
+                            icon = Icons.Outlined.PictureInPictureAlt,
+                            label = if (isFloatingWindowActive) "Tutup Mini" else "Mini Win",
+                            onClick = onToggleFloatingWindow,
+                            active = isFloatingWindowActive,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("menu_tile_floating_window")
+                        )
+                        MenuTile(
+                            icon = Icons.Outlined.OpenInBrowser,
+                            label = if (isSystemFloatingActive) "Tutup Float" else "Float Luar",
+                            onClick = onToggleSystemFloatingWindow,
+                            active = isSystemFloatingActive,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("menu_tile_system_floating")
+                        )
+                        MenuTile(
+                            icon = Icons.Outlined.PictureInPictureAlt,
+                            label = "Mode PiP",
+                            onClick = onEnterPipMode,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("menu_tile_pip_mode")
+                        )
+                    }
+                }
+            }
+        }
+
+        // Collapsible Tools & Developer section
+        FluentCard {
+            ExpandableMenuHeader(
+                icon = Icons.Outlined.Build,
+                title = "Alat & Pengembang",
+                badge = if (isRecordingTab) "Merekam" else null,
+                expanded = showTools,
+                onClick = { showTools = !showTools },
+                modifier = Modifier.testTag("menu_section_tools")
             )
-            HorizontalDivider(color = extras.dividerSubtle)
-            MenuListRow(
-                icon = if (isRecordingTab) Icons.Rounded.Stop else Icons.Outlined.Videocam,
-                title = when {
-                    isRecordingTab -> "Hentikan Rekaman Tab"
-                    isRecorderOpen -> "Tutup Kontrol Rekam"
-                    else -> "Rekam Tab"
-                },
-                enabled = isRecordingTab || isRecorderOpen || !tab.isNewTab,
-                tint = if (isRecordingTab) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
-                onClick = onToggleRecordTab
-            )
-            HorizontalDivider(color = extras.dividerSubtle)
-            MenuListRow(
-                icon = Icons.Outlined.Code,
-                title = "Userscript & CSS",
-                onClick = onOpenUserScripts
-            )
-            HorizontalDivider(color = extras.dividerSubtle)
-            MenuListRow(
-                icon = Icons.Outlined.Terminal,
-                title = "DevTools",
-                onClick = onOpenDevTools
-            )
-            HorizontalDivider(color = extras.dividerSubtle)
-            MenuListRow(
-                icon = Icons.Outlined.VideoLibrary,
-                title = "Rekaman & Ekspor",
-                onClick = onOpenRecordings
-            )
-            HorizontalDivider(color = extras.dividerSubtle)
-            MenuListRow(
-                icon = Icons.Outlined.MovieCreation,
-                title = "Panduan Ekspor MP4",
-                onClick = onOpenVideoExportGuide
-            )
-            HorizontalDivider(color = extras.dividerSubtle)
-            SettingSwitchRow(
-                title = "Tetap Aktif",
-                checked = isKeepAliveActive,
-                onCheckedChange = onToggleKeepAlive
-            )
-            HorizontalDivider(color = extras.dividerSubtle)
+            AnimatedVisibility(
+                visible = showTools,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut()
+            ) {
+                Column {
+                    HorizontalDivider(color = extras.dividerSubtle)
+                    MenuListRow(
+                        icon = Icons.Outlined.Code,
+                        title = "Buka HTML / JSX / TSX Lokal",
+                        onClick = onOpenLocalHtml
+                    )
+                    HorizontalDivider(color = extras.dividerSubtle)
+                    MenuListRow(
+                        icon = Icons.Outlined.FolderOpen,
+                        title = "Buka Folder Proyek",
+                        onClick = onOpenLocalFolder
+                    )
+                    if (!tab.isNewTab || isRecordingTab || isRecorderOpen) {
+                        HorizontalDivider(color = extras.dividerSubtle)
+                        MenuListRow(
+                            icon = if (isRecordingTab) Icons.Rounded.Stop else Icons.Outlined.Videocam,
+                            title = when {
+                                isRecordingTab -> "Hentikan Rekaman Tab"
+                                isRecorderOpen -> "Tutup Kontrol Rekam"
+                                else -> "Rekam Tab"
+                            },
+                            tint = if (isRecordingTab) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                            onClick = onToggleRecordTab
+                        )
+                    }
+                    HorizontalDivider(color = extras.dividerSubtle)
+                    MenuListRow(
+                        icon = Icons.Outlined.VideoLibrary,
+                        title = "Rekaman & Ekspor",
+                        onClick = onOpenRecordings
+                    )
+                    HorizontalDivider(color = extras.dividerSubtle)
+                    MenuListRow(
+                        icon = Icons.Outlined.Code,
+                        title = "Userscript & CSS",
+                        onClick = onOpenUserScripts
+                    )
+                    HorizontalDivider(color = extras.dividerSubtle)
+                    MenuListRow(
+                        icon = Icons.Outlined.Terminal,
+                        title = "DevTools",
+                        onClick = onOpenDevTools
+                    )
+                }
+            }
+        }
+
+        // Primary Settings entry always visible at the bottom
+        FluentCard {
             MenuListRow(
                 icon = Icons.Outlined.Settings,
                 title = "Pengaturan",
@@ -357,6 +522,54 @@ fun OverflowMenuSheet(
             )
         }
         Spacer(Modifier.height(8.dp))
+    }
+}
+
+@Composable
+private fun ExpandableMenuHeader(
+    icon: ImageVector,
+    title: String,
+    badge: String?,
+    expanded: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 50.dp)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(19.dp)
+        )
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        if (badge != null) {
+            Text(
+                text = badge,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
+        Icon(
+            imageVector = if (expanded) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown,
+            contentDescription = if (expanded) "Tutup $title" else "Buka $title",
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(20.dp)
+        )
     }
 }
 
@@ -746,6 +959,7 @@ fun SettingsSheet(
     onAutoHideToolbarChange: (Boolean) -> Unit,
     onToolbarAtTopChange: (Boolean) -> Unit,
     onForceDarkWebChange: (Boolean) -> Unit,
+    onPageZoomChange: (Int) -> Unit = {},
     onBlockSitePermissionsIncognitoChange: (Boolean) -> Unit,
     onRecordResolutionChange: (RecordResolution) -> Unit,
     onRecordFpsChange: (Int) -> Unit,
@@ -758,7 +972,11 @@ fun SettingsSheet(
     onOpenSitePermissions: () -> Unit,
     onResetStats: () -> Unit,
     onOpenExternalSettings: () -> Unit = {},
-    onMessage: (String) -> Unit = {}
+    onMessage: (String) -> Unit = {},
+    canClearSiteData: Boolean = false,
+    onClearSiteData: () -> Unit = {},
+    onPinCommandDeckWidget: () -> Unit = {},
+    onPinQuickDockWidget: () -> Unit = {}
 ) {
     val extras = LocalPerisaiExtras.current
     LazyColumn(
@@ -816,6 +1034,53 @@ fun SettingsSheet(
                             )
                         }
                     }
+                    HorizontalDivider(color = extras.dividerSubtle)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Zoom Layar",
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            Text(
+                                text = "Skala teks & tampilan web (50%–200%)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Text(
+                            text = "${settings.pageZoomPercent}%",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (settings.pageZoomPercent != 100) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    Slider(
+                        value = settings.pageZoomPercent.toFloat(),
+                        onValueChange = { raw ->
+                            val snapped = ((raw + 5f) / 10f).toInt() * 10
+                            onPageZoomChange(snapped.coerceIn(50, 200))
+                        },
+                        valueRange = 50f..200f,
+                        steps = 14,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_zoom_slider")
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        listOf(80, 100, 120, 150).forEach { preset ->
+                            FluentOptionChip(
+                                label = if (preset == 100) "100% (Normal)" else "$preset%",
+                                selected = settings.pageZoomPercent == preset,
+                                onClick = { onPageZoomChange(preset) },
+                                modifier = Modifier.testTag("settings_zoom_$preset")
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -840,6 +1105,7 @@ fun SettingsSheet(
                             FluentOptionChip(
                                 label = engine.label,
                                 selected = settings.searchEngine == engine,
+                                leadingIconRes = searchEngineLogoRes(engine),
                                 onClick = { onSearchEngineChange(engine) }
                             )
                         }
@@ -1000,9 +1266,35 @@ fun SettingsSheet(
             )
         }
 
+        // Group 5d: Widget Layar Utama (one-tap launcher pinning)
+        item {
+            SettingSectionLabel("Widget Layar Utama")
+            FluentCard {
+                MenuListRow(
+                    icon = Icons.Outlined.AddToHomeScreen,
+                    title = "Pasang Command Deck (4×2)",
+                    onClick = onPinCommandDeckWidget
+                )
+                HorizontalDivider(color = extras.dividerSubtle)
+                MenuListRow(
+                    icon = Icons.Outlined.AddToHomeScreen,
+                    title = "Pasang Quick Dock (4×1)",
+                    onClick = onPinQuickDockWidget
+                )
+            }
+        }
+
         // Group 6: Tindakan
         item {
             FluentCard {
+                if (canClearSiteData) {
+                    MenuListRow(
+                        icon = Icons.Outlined.DeleteOutline,
+                        title = "Hapus Data Situs Ini",
+                        onClick = onClearSiteData
+                    )
+                    HorizontalDivider(color = extras.dividerSubtle)
+                }
                 MenuListRow(
                     icon = Icons.Outlined.Settings,
                     title = "Kelola Izin Situs",
