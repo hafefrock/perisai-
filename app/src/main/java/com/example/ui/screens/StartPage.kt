@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -44,6 +45,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.data.local.BookmarkEntry
 import com.example.data.local.SearchEngine
 import com.example.ui.components.fluentMicaBrush
@@ -83,7 +85,7 @@ fun StartPage(
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 560.dp),
-            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 16.dp, bottom = 24.dp),
+            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 16.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(22.dp)
         ) {
             // 1. Slim Windows 11 top header bar
@@ -216,6 +218,7 @@ private fun MinimalTopHeader(
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
         Row(
+            modifier = Modifier.weight(1f),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -240,9 +243,12 @@ private fun MinimalTopHeader(
             Text(
                 text = if (isIncognito) "Incognito" else "Perisai",
                 style = MaterialTheme.typography.headlineMedium,
-                color = MaterialTheme.colorScheme.onBackground
+                color = MaterialTheme.colorScheme.onBackground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
+        Spacer(Modifier.size(8.dp))
 
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -254,7 +260,7 @@ private fun MinimalTopHeader(
                     shape = RoundedCornerShape(6.dp),
                     color = MaterialTheme.colorScheme.error.copy(alpha = 0.14f),
                     modifier = Modifier
-                        .height(48.dp)
+                        .heightIn(min = 48.dp)
                         .padding(vertical = 4.dp)
                         .border(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.3f), RoundedCornerShape(6.dp))
                         .testTag("start_wipe_incognito_button")
@@ -273,7 +279,9 @@ private fun MinimalTopHeader(
                         Text(
                             text = "Hapus",
                             style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.error
+                            color = MaterialTheme.colorScheme.error,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }
@@ -284,7 +292,7 @@ private fun MinimalTopHeader(
                     color = MaterialTheme.colorScheme.surface,
                     tonalElevation = 0.dp,
                     modifier = Modifier
-                        .height(48.dp)
+                        .heightIn(min = 48.dp)
                         .padding(vertical = 4.dp)
                         .border(1.dp, extras.cardBorder, RoundedCornerShape(6.dp))
                         .testTag("quick_incognito_button")
@@ -303,7 +311,9 @@ private fun MinimalTopHeader(
                         Text(
                             text = "Incognito",
                             style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurface
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }
@@ -315,7 +325,7 @@ private fun MinimalTopHeader(
                 color = if (adBlockEnabled) extras.shieldGreenContainer else MaterialTheme.colorScheme.surface,
                 tonalElevation = 0.dp,
                 modifier = Modifier
-                    .height(48.dp)
+                    .heightIn(min = 48.dp)
                     .padding(vertical = 4.dp)
                     .border(
                         1.dp,
@@ -338,7 +348,9 @@ private fun MinimalTopHeader(
                     Text(
                         text = if (adBlockEnabled) totalBlocked.toString() else "Off",
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                        color = if (adBlockEnabled) extras.shieldGreen else MaterialTheme.colorScheme.onSurfaceVariant
+                        color = if (adBlockEnabled) extras.shieldGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             }
@@ -358,7 +370,7 @@ private fun QuickDialGrid(
         rows.forEach { rowItems ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 rowItems.forEach { item ->
                     if (item is BookmarkEntry) {
@@ -406,9 +418,9 @@ private fun QuickDialTile(
                     onLongClick()
                 }
             )
-            .padding(vertical = 10.dp, horizontal = 4.dp),
+            .padding(vertical = 10.dp, horizontal = 2.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(7.dp)
     ) {
         Box(
             modifier = Modifier
@@ -434,9 +446,14 @@ private fun QuickDialTile(
         }
         Text(
             text = bookmark.title,
-            style = MaterialTheme.typography.labelMedium,
+            style = MaterialTheme.typography.labelMedium.copy(
+                fontSize = 11.sp,
+                lineHeight = 13.sp,
+                letterSpacing = (-0.2).sp
+            ),
             color = MaterialTheme.colorScheme.onBackground,
             maxLines = 1,
+            softWrap = false,
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center
         )
@@ -455,10 +472,10 @@ private fun AddShortcutTile(
             .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.55f))
             .border(1.dp, extras.cardBorder, RoundedCornerShape(8.dp))
             .clickable(onClick = onClick)
-            .padding(vertical = 10.dp, horizontal = 4.dp)
+            .padding(vertical = 10.dp, horizontal = 2.dp)
             .testTag("add_bookmark_shortcut"),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(7.dp)
     ) {
         Box(
             modifier = Modifier
@@ -477,9 +494,14 @@ private fun AddShortcutTile(
         }
         Text(
             text = "Tambah",
-            style = MaterialTheme.typography.labelMedium,
+            style = MaterialTheme.typography.labelMedium.copy(
+                fontSize = 11.sp,
+                lineHeight = 13.sp,
+                letterSpacing = (-0.2).sp
+            ),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
+            softWrap = false,
             overflow = TextOverflow.Ellipsis
         )
     }

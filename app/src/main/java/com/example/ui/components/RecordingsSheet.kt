@@ -181,7 +181,13 @@ fun RecordingsSheet(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text("Rekaman & Ekspor", style = MaterialTheme.typography.headlineMedium)
+            Text(
+                text = "Rekaman & Ekspor",
+                style = MaterialTheme.typography.headlineMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
             IconButton(
                 onClick = onRefresh,
                 modifier = Modifier.testTag("recordings_refresh_button")

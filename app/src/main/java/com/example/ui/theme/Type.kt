@@ -80,10 +80,10 @@ val AppTypography = Typography(
         lineHeight = 16.sp
     ),
     labelSmall = TextStyle(
-        fontFamily = JetBrainsMonoFontFamily,
+        fontFamily = InterFontFamily,
         fontWeight = FontWeight.Normal,
         fontSize = 11.sp,
-        lineHeight = 15.sp,
-        letterSpacing = 0.1.sp
+        lineHeight = 14.sp,
+        letterSpacing = 0.sp
     )
 )

@@ -153,8 +153,15 @@ fun SitePermissionsSheet(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text("Izin Situs", style = MaterialTheme.typography.headlineMedium)
+            Text(
+                text = "Izin Situs",
+                style = MaterialTheme.typography.headlineMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
             if (permissions.isNotEmpty()) {
+                Spacer(Modifier.width(8.dp))
                 FilledTonalButton(
                     onClick = onClearAll,
                     shape = RoundedCornerShape(6.dp),
@@ -164,7 +171,7 @@ fun SitePermissionsSheet(
                     ),
                     modifier = Modifier.testTag("clear_all_site_permissions_button")
                 ) {
-                    Text("Hapus")
+                    Text("Hapus", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }

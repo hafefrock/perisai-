@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -52,6 +53,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -244,7 +246,7 @@ fun SystemPermissionsCard(
                 shape = RoundedCornerShape(6.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(48.dp)
+                    .heightIn(min = 48.dp)
                     .testTag("grant_all_permissions_button")
             ) {
                 Text(
@@ -253,7 +255,9 @@ fun SystemPermissionsCard(
                         !hasOverlay -> "Aktifkan Izin Overlay"
                         !hasBatteryExemption -> "Aktifkan Bebas Baterai"
                         else -> "Semua Izin Sudah Aktif"
-                    }
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 
@@ -266,24 +270,24 @@ fun SystemPermissionsCard(
                     shape = RoundedCornerShape(6.dp),
                     modifier = Modifier
                         .weight(1f)
-                        .height(48.dp)
+                        .heightIn(min = 48.dp)
                         .testTag("open_overlay_settings_button")
                 ) {
                     Icon(Icons.Outlined.Layers, contentDescription = null, modifier = Modifier.size(15.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Overlay", maxLines = 1)
+                    Text("Overlay", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 FilledTonalButton(
                     onClick = { openAppDetailsSettings(context, onOpenExternalSettings, onMessage) },
                     shape = RoundedCornerShape(6.dp),
                     modifier = Modifier
                         .weight(1f)
-                        .height(48.dp)
+                        .heightIn(min = 48.dp)
                         .testTag("open_app_info_settings_button")
                 ) {
                     Icon(Icons.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(15.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Info App", maxLines = 1)
+                    Text("Info App", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }

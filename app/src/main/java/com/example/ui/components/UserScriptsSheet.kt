@@ -6,6 +6,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -55,6 +57,7 @@ import com.example.data.local.UserScriptEntry
 import com.example.engine.UserScriptEngine
 import com.example.ui.theme.LocalPerisaiExtras
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun UserScriptsSheet(
     scripts: List<UserScriptEntry>,
@@ -96,7 +99,14 @@ fun UserScriptsSheet(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text("Userscript & CSS", style = MaterialTheme.typography.headlineMedium)
+            Text(
+                text = "Userscript & CSS",
+                style = MaterialTheme.typography.headlineMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(Modifier.width(8.dp))
             Button(
                 onClick = {
                     editingTarget = null
@@ -107,7 +117,7 @@ fun UserScriptsSheet(
             ) {
                 Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(17.dp))
                 Spacer(Modifier.width(4.dp))
-                Text("Tambah")
+                Text("Tambah", maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
 
@@ -124,7 +134,7 @@ fun UserScriptsSheet(
             ) {
                 Icon(Icons.Outlined.FileUpload, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
-                Text("Impor JSON", maxLines = 1)
+                Text("Impor JSON", maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             FilledTonalButton(
                 onClick = onExportJson,
@@ -136,7 +146,7 @@ fun UserScriptsSheet(
             ) {
                 Icon(Icons.Outlined.FileDownload, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
-                Text("Ekspor JSON", maxLines = 1)
+                Text("Ekspor JSON", maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
 
@@ -195,9 +205,9 @@ fun UserScriptsSheet(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
                                 ) {
                                     Text(
                                         text = script.hostPattern,
@@ -211,7 +221,8 @@ fun UserScriptsSheet(
                                             text = "Aktif di tab ini",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = extras.shieldGreen,
-                                            fontWeight = FontWeight.Medium
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1
                                         )
                                     }
                                 }

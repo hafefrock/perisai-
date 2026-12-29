@@ -14,12 +14,15 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.outlined.Add
@@ -85,6 +88,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.data.local.AccentColor
 import com.example.data.local.BookmarkEntry
 import com.example.data.local.HistoryEntry
@@ -148,6 +152,8 @@ fun OverflowMenuSheet(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .navigationBarsPadding()
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
@@ -378,12 +384,14 @@ private fun MenuTile(
         shape = RoundedCornerShape(8.dp),
         color = bgColor,
         tonalElevation = 0.dp,
-        modifier = modifier.border(1.dp, borderColor, RoundedCornerShape(8.dp))
+        modifier = modifier
+            .heightIn(min = 66.dp)
+            .border(1.dp, borderColor, RoundedCornerShape(8.dp))
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 4.dp, vertical = 12.dp),
+            modifier = Modifier.padding(horizontal = 2.dp, vertical = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            verticalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterVertically)
         ) {
             Icon(
                 imageVector = icon,
@@ -393,9 +401,13 @@ private fun MenuTile(
             )
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelMedium,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontSize = 11.sp,
+                    lineHeight = 13.sp,
+                    letterSpacing = (-0.1).sp
+                ),
                 color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center
             )
@@ -453,11 +465,18 @@ fun BookmarksSheet(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text("Markah", style = MaterialTheme.typography.headlineMedium)
+            Text(
+                text = "Markah",
+                style = MaterialTheme.typography.headlineMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(Modifier.width(8.dp))
             Button(onClick = onAddClick, shape = RoundedCornerShape(6.dp)) {
                 Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(17.dp))
                 Spacer(Modifier.width(4.dp))
-                Text("Tambah")
+                Text("Tambah", maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
 
@@ -586,8 +605,15 @@ fun HistorySheet(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text("Riwayat Normal", style = MaterialTheme.typography.headlineMedium)
+            Text(
+                text = "Riwayat Normal",
+                style = MaterialTheme.typography.headlineMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
             if (history.isNotEmpty()) {
+                Spacer(Modifier.width(8.dp))
                 FilledTonalButton(
                     onClick = { confirmClear = true },
                     shape = RoundedCornerShape(6.dp),
@@ -597,7 +623,7 @@ fun HistorySheet(
                     ),
                     modifier = Modifier.testTag("clear_all_history_button")
                 ) {
-                    Text("Hapus Semua")
+                    Text("Hapus Semua", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
@@ -1183,14 +1209,21 @@ fun DownloadsSheet(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text("Unduhan", style = MaterialTheme.typography.headlineMedium)
+            Text(
+                text = "Unduhan",
+                style = MaterialTheme.typography.headlineMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(Modifier.width(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Surface(
                     onClick = onOpenFolder,
                     shape = RoundedCornerShape(6.dp),
                     color = MaterialTheme.colorScheme.surface,
                     modifier = Modifier
-                        .height(48.dp)
+                        .heightIn(min = 48.dp)
                         .padding(vertical = 4.dp)
                         .border(1.dp, extras.cardBorder, RoundedCornerShape(6.dp))
                         .testTag("open_downloads_folder_button")
@@ -1201,7 +1234,7 @@ fun DownloadsSheet(
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Icon(Icons.Outlined.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Text("Folder", style = MaterialTheme.typography.labelLarge)
+                        Text("Folder", style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
                 if (downloads.isNotEmpty()) {
@@ -1214,7 +1247,7 @@ fun DownloadsSheet(
                         ),
                         modifier = Modifier.testTag("clear_all_downloads_button")
                     ) {
-                        Text("Hapus")
+                        Text("Hapus", maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
@@ -1408,6 +1441,8 @@ fun LongPressContextSheet(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .navigationBarsPadding()
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {

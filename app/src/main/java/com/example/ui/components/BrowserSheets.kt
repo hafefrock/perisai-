@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -62,6 +63,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.data.local.CustomFilterRule
 import com.example.engine.BlockCategory
 import com.example.engine.CommunityFilterStatus
@@ -72,6 +74,7 @@ import java.util.Date
 import java.util.Locale
 import com.example.ui.BrowserTab
 import com.example.ui.TAB_WORKSPACES
+import com.example.ui.theme.InterFontFamily
 import com.example.ui.theme.LocalPerisaiExtras
 
 @Composable
@@ -106,7 +109,8 @@ fun TabsSwitcherSheet(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 320.dp, max = 560.dp)
+            .heightIn(min = 300.dp, max = 560.dp)
+            .navigationBarsPadding()
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -118,9 +122,13 @@ fun TabsSwitcherSheet(
             Text(
                 text = "Kelola Tab",
                 style = MaterialTheme.typography.headlineMedium,
-                color = MaterialTheme.colorScheme.onSurface
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
             )
             if (showIncognito && incognitoTabs.isNotEmpty()) {
+                Spacer(Modifier.width(8.dp))
                 FilledTonalButton(
                     onClick = onWipeAllIncognito,
                     shape = RoundedCornerShape(6.dp),
@@ -132,9 +140,10 @@ fun TabsSwitcherSheet(
                 ) {
                     Icon(Icons.Outlined.DeleteSweep, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Hapus Semua")
+                    Text("Hapus Semua", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             } else if (!showIncognito && normalTabs.any { !it.isNewTab }) {
+                Spacer(Modifier.width(8.dp))
                 FilledTonalButton(
                     onClick = onCloseAllNormal,
                     shape = RoundedCornerShape(6.dp),
@@ -146,7 +155,7 @@ fun TabsSwitcherSheet(
                 ) {
                     Icon(Icons.Outlined.DeleteSweep, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Tutup Semua")
+                    Text("Tutup Semua", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
@@ -266,7 +275,7 @@ fun TabsSwitcherSheet(
                 color = MaterialTheme.colorScheme.surface,
                 modifier = Modifier
                     .weight(1f)
-                    .height(48.dp)
+                    .heightIn(min = 48.dp)
                     .border(1.dp, extras.controlBorderStrong, RoundedCornerShape(6.dp))
                     .testTag("sheet_new_normal_tab")
             ) {
@@ -276,7 +285,7 @@ fun TabsSwitcherSheet(
                 ) {
                     Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Tab Baru", style = MaterialTheme.typography.labelLarge)
+                    Text("Tab Baru", style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
             Button(
@@ -284,12 +293,12 @@ fun TabsSwitcherSheet(
                 shape = RoundedCornerShape(6.dp),
                 modifier = Modifier
                     .weight(1f)
-                    .height(48.dp)
+                    .heightIn(min = 48.dp)
                     .testTag("sheet_new_incognito_tab")
             ) {
                 Icon(Icons.Rounded.VisibilityOff, contentDescription = null, modifier = Modifier.size(17.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("Incognito")
+                Text("Incognito", maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }
@@ -310,7 +319,7 @@ private fun TabGroupSegment(
         color = if (selected) MaterialTheme.colorScheme.surface else Color.Transparent,
         tonalElevation = 0.dp,
         modifier = modifier
-            .height(48.dp)
+            .heightIn(min = 48.dp)
             .then(
                 if (selected) Modifier.border(1.dp, extras.cardBorder, RoundedCornerShape(6.dp))
                 else Modifier
@@ -333,7 +342,8 @@ private fun TabGroupSegment(
                     text = label,
                     style = MaterialTheme.typography.labelLarge,
                     color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
             if (selected) {
@@ -437,6 +447,7 @@ private fun TabPreviewCard(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.primary,
                                 maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                             )
                         }
@@ -472,11 +483,11 @@ private fun TabPreviewCard(
                 }
             }
 
-            // Quick multi-window actions per tab
+            // Quick multi-window actions per tab (proportional single-line labels so they never wrap)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(end = 4.dp),
+                    .padding(end = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -484,12 +495,14 @@ private fun TabPreviewCard(
                     onClick = onOpenInSplit,
                     shape = RoundedCornerShape(4.dp),
                     color = if (tab.isIncognito) Color(0xFF31313A) else MaterialTheme.colorScheme.surfaceContainer,
-                    modifier = Modifier.testTag("tab_card_split_${tab.id}")
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("tab_card_split_${tab.id}")
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        horizontalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterHorizontally)
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.Splitscreen,
@@ -499,8 +512,16 @@ private fun TabPreviewCard(
                         )
                         Text(
                             text = "Split",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (tab.isIncognito) Color.White else MaterialTheme.colorScheme.onSurface
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = InterFontFamily,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                letterSpacing = 0.sp
+                            ),
+                            color = if (tab.isIncognito) Color.White else MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -508,12 +529,14 @@ private fun TabPreviewCard(
                     onClick = onOpenInFloating,
                     shape = RoundedCornerShape(4.dp),
                     color = if (tab.isIncognito) Color(0xFF31313A) else MaterialTheme.colorScheme.surfaceContainer,
-                    modifier = Modifier.testTag("tab_card_float_${tab.id}")
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("tab_card_float_${tab.id}")
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        horizontalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterHorizontally)
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.PictureInPictureAlt,
@@ -523,8 +546,16 @@ private fun TabPreviewCard(
                         )
                         Text(
                             text = "Float",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (tab.isIncognito) Color.White else MaterialTheme.colorScheme.onSurface
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = InterFontFamily,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                letterSpacing = 0.sp
+                            ),
+                            color = if (tab.isIncognito) Color.White else MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }

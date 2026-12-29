@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -199,7 +200,7 @@ fun FloatingBrowserWindow(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(42.dp)
+                                .heightIn(min = 42.dp)
                                 .background(extras.acrylicSurface)
                                 .pointerInput(containerW, containerH, wDp, hDp) {
                                     detectDragGestures { change, dragAmount ->
@@ -289,7 +290,7 @@ fun FloatingBrowserWindow(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(34.dp)
+                                    .heightIn(min = 34.dp)
                                     .background(MaterialTheme.colorScheme.surfaceContainer)
                                     .padding(horizontal = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,

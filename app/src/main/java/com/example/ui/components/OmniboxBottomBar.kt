@@ -13,10 +13,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -65,6 +67,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.data.local.BookmarkEntry
 import com.example.data.local.HistoryEntry
 import com.example.data.local.SearchEngine
@@ -180,7 +183,8 @@ fun OmniboxBottomBar(
                             shadowElevation = 0.dp,
                             modifier = Modifier
                                 .weight(1f)
-                                .height(if (isNarrowWindow) 38.dp else 42.dp)
+                                .minimumInteractiveComponentSize()
+                                .heightIn(min = if (isNarrowWindow) 38.dp else 42.dp)
                                 .pointerInput(tab.id, tabCount) {
                                     var totalDrag = 0f
                                     var triggered = false
@@ -330,7 +334,7 @@ private fun TabsCountButton(
     ) {
         Box(
             modifier = Modifier
-                .size(21.dp)
+                .sizeIn(minWidth = 22.dp, minHeight = 22.dp)
                 .border(
                     width = 1.5.dp,
                     color = if (tab.isIncognito) {
@@ -339,12 +343,19 @@ private fun TabsCountButton(
                         MaterialTheme.colorScheme.onSurface
                     },
                     shape = RoundedCornerShape(4.dp)
-                ),
+                )
+                .padding(horizontal = 3.dp),
             contentAlignment = Alignment.Center
         ) {
             Text(
                 text = if (tabCount > 99) "∞" else tabCount.toString(),
-                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 10.sp,
+                    lineHeight = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                ),
+                maxLines = 1,
+                softWrap = false,
                 color = if (tab.isIncognito) {
                     MaterialTheme.colorScheme.primary
                 } else {

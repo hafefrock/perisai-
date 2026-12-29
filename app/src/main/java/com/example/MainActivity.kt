@@ -1835,6 +1835,11 @@ private fun PerisaiBrowserApp(
             tonalElevation = 0.dp,
             containerColor = MaterialTheme.colorScheme.background
         ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .windowInsetsPadding(WindowInsets.navigationBars)
+            ) {
             when (state.activeSheet) {
                 ActiveSheet.TABS -> TabsSwitcherSheet(
                     tabs = state.tabs,
@@ -2102,6 +2107,7 @@ private fun PerisaiBrowserApp(
                 )
 
                 else -> Unit
+            }
             }
         }
     }

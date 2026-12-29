@@ -2,6 +2,7 @@ package com.example.ui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,12 +11,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Send
@@ -89,6 +92,7 @@ fun DevToolsSheet(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 340.dp, max = 560.dp)
+            .imePadding()
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
@@ -97,7 +101,13 @@ fun DevToolsSheet(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text("DevTools", style = MaterialTheme.typography.headlineMedium)
+            Text(
+                text = "DevTools",
+                style = MaterialTheme.typography.headlineMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (selectedTab == 0 && consoleLogs.isNotEmpty()) {
                     IconButton(
@@ -124,8 +134,13 @@ fun DevToolsSheet(
             }
         }
 
-        // Tab Switcher
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        // Tab Switcher (scrollable so high log counts never clip Info on narrow screens)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
             FluentOptionChip(
                 label = "Console (${consoleLogs.size})",
                 selected = selectedTab == 0,
