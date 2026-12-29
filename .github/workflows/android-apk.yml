@@ -7,6 +7,9 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   build-apk:
     name: Build R8 APK (Artifact Only)
@@ -22,11 +25,22 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-home-cache-cleanup: true
+
+      - name: Prepare Android SDK licenses
+        run: |
+          SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
+          SDKMANAGER="$(command -v sdkmanager || find "$SDK_DIR/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1)"
+          if [ -n "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+          else
+            echo "sdkmanager not found, relying on Gradle SDK auto-download."
+          fi
 
       - name: Prepare signing keystore (alias upload)
         env:
@@ -34,15 +48,16 @@ jobs:
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
+          KS_FILE="$RUNNER_TEMP/my-upload-key.jks"
+          rm -f "$KS_FILE"
           if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/my-upload-key.jks"
-            echo "KEYSTORE_PATH=$RUNNER_TEMP/my-upload-key.jks" >> "$GITHUB_ENV"
+            printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$KS_FILE"
+            echo "KEYSTORE_PATH=$KS_FILE" >> "$GITHUB_ENV"
             echo "STORE_PASSWORD=$STORE_PASSWORD" >> "$GITHUB_ENV"
             echo "KEY_PASSWORD=$KEY_PASSWORD" >> "$GITHUB_ENV"
           else
-            # Fallback temporary keystore with alias "upload" so artifact APK is installable
-            keytool -genkeypair -v \
-              -keystore "$RUNNER_TEMP/my-upload-key.jks" \
+            keytool -genkeypair -noprompt \
+              -keystore "$KS_FILE" \
               -storepass android \
               -alias upload \
               -keypass android \
@@ -50,7 +65,7 @@ jobs:
               -keysize 2048 \
               -validity 10000 \
               -dname "CN=Perisai Local,O=Perisai,C=ID"
-            echo "KEYSTORE_PATH=$RUNNER_TEMP/my-upload-key.jks" >> "$GITHUB_ENV"
+            echo "KEYSTORE_PATH=$KS_FILE" >> "$GITHUB_ENV"
             echo "STORE_PASSWORD=android" >> "$GITHUB_ENV"
             echo "KEY_PASSWORD=android" >> "$GITHUB_ENV"
           fi
@@ -63,8 +78,9 @@ jobs:
 
       - name: Build R8-optimized APK
         run: |
+          ls -la gradlew gradle/wrapper/
           chmod +x gradlew
-          ./gradlew assembleRelease --stacktrace
+          ./gradlew :app:assembleRelease --no-daemon --stacktrace
 
       - name: Upload APK as GitHub Actions Artifact
         uses: actions/upload-artifact@v4
