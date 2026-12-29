@@ -192,11 +192,11 @@ class KeepAliveService : Service() {
         private const val REQ_WAKELOCK = 102
         private const val REQ_STOP = 103
 
-        const val ACTION_START = "com.aistudio.perisaibrowser.service.KEEP_ALIVE_START"
-        const val ACTION_STOP = "com.aistudio.perisaibrowser.service.KEEP_ALIVE_STOP"
-        const val ACTION_TOGGLE_WAKELOCK = "com.aistudio.perisaibrowser.service.TOGGLE_WAKELOCK"
-        const val ACTION_ACQUIRE_WAKELOCK = "com.aistudio.perisaibrowser.service.ACQUIRE_WAKELOCK"
-        const val ACTION_RELEASE_WAKELOCK = "com.aistudio.perisaibrowser.service.RELEASE_WAKELOCK"
+        const val ACTION_START = "com.perisaibrowser.service.KEEP_ALIVE_START"
+        const val ACTION_STOP = "com.perisaibrowser.service.KEEP_ALIVE_STOP"
+        const val ACTION_TOGGLE_WAKELOCK = "com.perisaibrowser.service.TOGGLE_WAKELOCK"
+        const val ACTION_ACQUIRE_WAKELOCK = "com.perisaibrowser.service.ACQUIRE_WAKELOCK"
+        const val ACTION_RELEASE_WAKELOCK = "com.perisaibrowser.service.RELEASE_WAKELOCK"
 
         private val _isRunning = MutableStateFlow(false)
         val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()

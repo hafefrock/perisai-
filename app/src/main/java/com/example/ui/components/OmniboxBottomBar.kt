@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -149,123 +150,127 @@ fun OmniboxBottomBar(
                     }
                 }
             } else {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 2.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    IconButton(
-                        onClick = onBack,
-                        enabled = tab.canGoBack || !tab.isNewTab,
-                        modifier = Modifier.testTag("nav_back_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = "Kembali",
-                            modifier = Modifier.size(19.dp)
-                        )
-                    }
-
-                    // Windows 11 crisp 6dp flat address box with 1dp hairline stroke
-                    Surface(
-                        onClick = onOmniboxClick,
-                        shape = RoundedCornerShape(6.dp),
-                        color = extras.urlBarSurface,
-                        tonalElevation = 0.dp,
-                        shadowElevation = 0.dp,
+                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                    val isNarrowWindow = maxWidth < 310.dp
+                    Row(
                         modifier = Modifier
-                            .weight(1f)
-                            .height(42.dp)
-                            .pointerInput(tab.id, tabCount) {
-                                var totalDrag = 0f
-                                var triggered = false
-                                detectHorizontalDragGestures(
-                                    onDragStart = {
-                                        totalDrag = 0f
-                                        triggered = false
-                                    },
-                                    onHorizontalDrag = { _, dragAmount ->
-                                        totalDrag += dragAmount
-                                        if (!triggered && kotlin.math.abs(totalDrag) > 72f) {
-                                            triggered = true
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            onSwipeTab(totalDrag < 0f)
-                                        }
-                                    }
-                                )
-                            }
-                            .border(
-                                width = 1.dp,
-                                color = if (tab.isIncognito) {
-                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
-                                } else {
-                                    extras.cardBorder
-                                },
-                                shape = RoundedCornerShape(6.dp)
-                            )
-                            .testTag("omnibox_bar")
+                            .fillMaxWidth()
+                            .padding(start = 2.dp, end = 2.dp, top = if (isNarrowWindow) 2.dp else 4.dp, bottom = if (isNarrowWindow) 2.dp else 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(if (isNarrowWindow) 0.dp else 2.dp)
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = 10.dp, end = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        IconButton(
+                            onClick = onBack,
+                            enabled = tab.canGoBack || !tab.isNewTab,
+                            modifier = Modifier.testTag("nav_back_button")
                         ) {
                             Icon(
-                                imageVector = when {
-                                    tab.isIncognito -> Icons.Rounded.VisibilityOff
-                                    isHttps -> Icons.Outlined.Lock
-                                    else -> Icons.Outlined.LockOpen
-                                },
-                                contentDescription = "Status keamanan",
-                                tint = when {
-                                    tab.isIncognito -> MaterialTheme.colorScheme.primary
-                                    isHttps -> extras.shieldGreen
-                                    else -> extras.warning
-                                },
-                                modifier = Modifier.size(15.dp)
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = "Kembali",
+                                modifier = Modifier.size(19.dp)
                             )
-                            Text(
-                                text = hostText,
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .clickable(onClick = onShieldClick)
-                                    .padding(horizontal = 6.dp, vertical = 4.dp)
-                                    .testTag("omnibox_shield_button"),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = if (adBlockEnabled) Icons.Rounded.Shield else Icons.Outlined.Shield,
-                                        contentDescription = "Perisai Iklan",
-                                        tint = if (adBlockEnabled) extras.shieldGreen else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(15.dp)
+                        }
+
+                        // Windows 11 crisp 6dp flat address box with 1dp hairline stroke
+                        Surface(
+                            onClick = onOmniboxClick,
+                            shape = RoundedCornerShape(6.dp),
+                            color = extras.urlBarSurface,
+                            tonalElevation = 0.dp,
+                            shadowElevation = 0.dp,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(if (isNarrowWindow) 38.dp else 42.dp)
+                                .pointerInput(tab.id, tabCount) {
+                                    var totalDrag = 0f
+                                    var triggered = false
+                                    detectHorizontalDragGestures(
+                                        onDragStart = {
+                                            totalDrag = 0f
+                                            triggered = false
+                                        },
+                                        onHorizontalDrag = { _, dragAmount ->
+                                            totalDrag += dragAmount
+                                            if (!triggered && kotlin.math.abs(totalDrag) > 72f) {
+                                                triggered = true
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                onSwipeTab(totalDrag < 0f)
+                                            }
+                                        }
                                     )
-                                    if (adBlockEnabled && tab.totalBlocked > 0) {
-                                        Text(
-                                            text = tab.totalBlocked.toString(),
-                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                                            color = extras.shieldGreen
-                                        )
+                                }
+                                .border(
+                                    width = 1.dp,
+                                    color = if (tab.isIncognito) {
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                                    } else {
+                                        extras.cardBorder
+                                    },
+                                    shape = RoundedCornerShape(6.dp)
+                                )
+                                .testTag("omnibox_bar")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = if (isNarrowWindow) 8.dp else 10.dp, end = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(if (isNarrowWindow) 4.dp else 6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = when {
+                                        tab.isIncognito -> Icons.Rounded.VisibilityOff
+                                        isHttps -> Icons.Outlined.Lock
+                                        else -> Icons.Outlined.LockOpen
+                                    },
+                                    contentDescription = "Status keamanan",
+                                    tint = when {
+                                        tab.isIncognito -> MaterialTheme.colorScheme.primary
+                                        isHttps -> extras.shieldGreen
+                                        else -> extras.warning
+                                    },
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    text = hostText,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (!isNarrowWindow) {
+                                    Box(
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .clickable(onClick = onShieldClick)
+                                            .padding(horizontal = 6.dp, vertical = 4.dp)
+                                            .testTag("omnibox_shield_button"),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = if (adBlockEnabled) Icons.Rounded.Shield else Icons.Outlined.Shield,
+                                                contentDescription = "Perisai Iklan",
+                                                tint = if (adBlockEnabled) extras.shieldGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                            if (adBlockEnabled && tab.totalBlocked > 0) {
+                                                Text(
+                                                    text = tab.totalBlocked.toString(),
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                                    color = extras.shieldGreen
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
 
                     TabsCountButton(
                         tab = tab,
@@ -282,6 +287,7 @@ fun OmniboxBottomBar(
                             contentDescription = "Menu lainnya",
                             modifier = Modifier.size(19.dp)
                         )
+                    }
                     }
                 }
             }

@@ -3,6 +3,7 @@ package com.example
 import android.Manifest
 import android.app.Activity
 import android.app.DownloadManager
+import android.app.PictureInPictureParams
 import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -12,7 +13,9 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.util.Rational
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
@@ -119,9 +122,11 @@ import com.example.engine.TabRecordConfig
 import com.example.engine.TabRecordingResult
 import com.example.engine.TabScreenRecorder
 import com.example.engine.UrlSafety
+import com.example.service.FloatingWindowService
 import com.example.service.KeepAliveService
 import com.example.ui.ActiveSheet
 import com.example.ui.BrowserEffect
+import com.example.ui.BrowserTab
 import com.example.ui.BrowserViewModel
 import com.example.ui.SitePermissionType
 import com.example.ui.components.AdBlockShieldSheet
@@ -131,6 +136,7 @@ import com.example.ui.components.BrowserWebViewSurface
 import com.example.ui.components.DevToolsSheet
 import com.example.ui.components.DownloadsSheet
 import com.example.ui.components.FindInPageBar
+import com.example.ui.components.FloatingBrowserWindow
 import com.example.ui.components.HistorySheet
 import com.example.ui.components.InAppVideoPlayerOverlay
 import com.example.ui.components.LongPressContextSheet
@@ -146,6 +152,7 @@ import com.example.ui.components.RestoreToolbarPill
 import com.example.ui.components.SettingsSheet
 import com.example.ui.components.SitePermissionPromptDialog
 import com.example.ui.components.SitePermissionsSheet
+import com.example.ui.components.SplitViewContainer
 import com.example.ui.components.PERISAI_EXPORT_DEMO_HTML
 import com.example.ui.components.PERISAI_EXPORT_JS_SNIPPET
 import com.example.ui.components.TabsSwitcherSheet
@@ -182,6 +189,9 @@ class MainActivity : ComponentActivity() {
         BrowserViewModel.Factory(repo)
     }
 
+    private var isFullscreenVideoActive: Boolean = false
+    private val _isInPipMode = mutableStateOf(false)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -193,6 +203,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             val state by viewModel.uiState.collectAsStateWithLifecycle()
             val activeTab = state.activeTab
+            val isInPipMode by _isInPipMode
 
             // Block screenshots & app-switcher previews when inside an Incognito tab
             LaunchedEffect(activeTab.isIncognito, state.privacySettings.blockScreenshotsInIncognito) {
@@ -210,10 +221,37 @@ class MainActivity : ComponentActivity() {
             ) {
                 PerisaiBrowserApp(
                     viewModel = viewModel,
+                    isInPipMode = isInPipMode,
+                    onFullscreenVideoChanged = { isFullscreenVideoActive = it },
+                    onEnterPip = ::tryEnterPipMode,
                     onExitApp = { finish() }
                 )
             }
         }
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        _isInPipMode.value = isInPictureInPictureMode
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (isFullscreenVideoActive) {
+            tryEnterPipMode()
+        }
+    }
+
+    private fun tryEnterPipMode(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
+        if (!packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) return false
+        val params = PictureInPictureParams.Builder()
+            .setAspectRatio(if (isFullscreenVideoActive) Rational(16, 9) else Rational(9, 14))
+            .build()
+        return runCatching { enterPictureInPictureMode(params) }.getOrDefault(false)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -249,9 +287,9 @@ class MainActivity : ComponentActivity() {
     }
 
     companion object {
-        private const val ACTION_SHORTCUT_NEW_INCOGNITO = "com.aistudio.perisaibrowser.action.NEW_INCOGNITO_TAB"
-        private const val ACTION_SHORTCUT_NEW_TAB = "com.aistudio.perisaibrowser.action.NEW_TAB"
-        private const val ACTION_SHORTCUT_OPEN_DOWNLOADS = "com.aistudio.perisaibrowser.action.OPEN_DOWNLOADS"
+        private const val ACTION_SHORTCUT_NEW_INCOGNITO = "com.perisaibrowser.action.NEW_INCOGNITO_TAB"
+        private const val ACTION_SHORTCUT_NEW_TAB = "com.perisaibrowser.action.NEW_TAB"
+        private const val ACTION_SHORTCUT_OPEN_DOWNLOADS = "com.perisaibrowser.action.OPEN_DOWNLOADS"
     }
 }
 
@@ -259,6 +297,9 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun PerisaiBrowserApp(
     viewModel: BrowserViewModel,
+    isInPipMode: Boolean,
+    onFullscreenVideoChanged: (Boolean) -> Unit,
+    onEnterPip: () -> Boolean,
     onExitApp: () -> Unit
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -279,6 +320,25 @@ private fun PerisaiBrowserApp(
     var pendingKeepAliveAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     val isKeepAliveActive by KeepAliveService.isRunning.collectAsStateWithLifecycle()
     val isWakeLockHeld by KeepAliveService.isWakeLockHeld.collectAsStateWithLifecycle()
+    val isSystemFloatingActive by FloatingWindowService.isRunning.collectAsStateWithLifecycle()
+    var pendingSystemFloating by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
+    LaunchedEffect(customVideoView) {
+        onFullscreenVideoChanged(customVideoView != null)
+    }
+    val overlayPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        isExternalIntentActive = false
+        val pending = pendingSystemFloating
+        pendingSystemFloating = null
+        if (pending != null && Settings.canDrawOverlays(context)) {
+            FloatingWindowService.start(context, pending.first, pending.second)
+        } else if (pending != null) {
+            coroutineScope.launch {
+                snackbarHostState.showSnackbar("Izin 'Tampil di atas aplikasi lain' diperlukan untuk jendela mengambang luar aplikasi.")
+            }
+        }
+    }
     val tabRecorder = remember(context) { TabScreenRecorder(context.applicationContext) }
     val recordingState by tabRecorder.state.collectAsStateWithLifecycle()
     val okHttpDownloads = remember(context) {
@@ -617,7 +677,7 @@ private fun PerisaiBrowserApp(
     }
 
     val toolbarAtTop = state.privacySettings.toolbarAtTop && !activeTab.isNewTab
-    val showToolbar = !state.isOmniboxEditing && (
+    val showToolbar = !isInPipMode && !state.isOmniboxEditing && (
         activeTab.isNewTab ||
             !state.privacySettings.autoHideToolbarOnScroll ||
             !isToolbarCollapsed ||
@@ -937,12 +997,15 @@ private fun PerisaiBrowserApp(
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_STOP -> {
-                    cancelRecorderCountdown()
-                    tabRecorder.stop()
-                    viewModel.onAppBackgrounded(
-                        skipFullWipe = isExternalIntentActive,
-                        keepAliveActive = KeepAliveService.isRunning.value
-                    )
+                    val inPip = activity?.isInPictureInPictureMode == true
+                    if (!inPip) {
+                        cancelRecorderCountdown()
+                        tabRecorder.stop()
+                        viewModel.onAppBackgrounded(
+                            skipFullWipe = isExternalIntentActive,
+                            keepAliveActive = KeepAliveService.isRunning.value
+                        )
+                    }
                 }
                 Lifecycle.Event.ON_RESUME -> {
                     isExternalIntentActive = false
@@ -1176,6 +1239,35 @@ private fun PerisaiBrowserApp(
                 is BrowserEffect.WebEvaluateJs -> {
                     webViewPool.evaluateJs(effect.tabId, effect.script)
                 }
+                is BrowserEffect.LaunchSystemFloatingWindow -> {
+                    if (Settings.canDrawOverlays(context)) {
+                        FloatingWindowService.start(context, effect.url, effect.isIncognito)
+                    } else {
+                        pendingSystemFloating = effect.url to effect.isIncognito
+                        isExternalIntentActive = true
+                        val opened = runCatching {
+                            overlayPermissionLauncher.launch(
+                                Intent(
+                                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                    Uri.parse("package:${context.packageName}")
+                                )
+                            )
+                        }.isSuccess
+                        if (!opened) {
+                            isExternalIntentActive = false
+                            pendingSystemFloating = null
+                            snackbarHostState.showSnackbar("Pengaturan izin overlay tidak tersedia di perangkat ini.")
+                        } else {
+                            snackbarHostState.showSnackbar("Aktifkan izin 'Tampil di atas aplikasi lain' lalu kembali ke Perisai.")
+                        }
+                    }
+                }
+                is BrowserEffect.EnterPipMode -> {
+                    val entered = onEnterPip()
+                    if (!entered) {
+                        snackbarHostState.showSnackbar("Mode Picture-in-Picture tidak tersedia di perangkat ini.")
+                    }
+                }
             }
         }
     }
@@ -1187,6 +1279,8 @@ private fun PerisaiBrowserApp(
             state.isReaderModeOpen -> viewModel.closeReaderMode()
             state.isOmniboxEditing -> viewModel.closeOmniboxEditor()
             state.activeSheet != ActiveSheet.NONE -> viewModel.closeSheet()
+            state.floatingTab != null && !state.isFloatingMinimized -> viewModel.closeFloatingWindow()
+            state.isSplitViewActive -> viewModel.closeSplitView()
             activeTab.canGoBack -> viewModel.goBack()
             !activeTab.isNewTab -> viewModel.goHome()
             else -> onExitApp()
@@ -1287,47 +1381,77 @@ private fun PerisaiBrowserApp(
                     }
                 }
 
-                // Active page content: StartPage vs full-screen hardened WebView
+                // Active page content: single tab vs resizable in-app Split View
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
                         .background(MaterialTheme.colorScheme.background)
                 ) {
-                    if (activeTab.isNewTab) {
-                        StartPage(
-                            isIncognito = activeTab.isIncognito,
-                            adBlockEnabled = state.privacySettings.adBlockEnabled,
-                            adsBlockedCount = if (activeTab.isIncognito) {
-                                state.incognitoAdsBlockedSession.toLong()
-                            } else {
-                                state.stats.totalAdsBlocked
-                            },
-                            trackersBlockedCount = if (activeTab.isIncognito) {
-                                state.incognitoTrackersBlockedSession.toLong()
-                            } else {
-                                state.stats.totalTrackersBlocked
-                            },
-                            searchEngine = state.privacySettings.searchEngine,
-                            bookmarks = state.bookmarks,
-                            hasIncognitoTabs = state.incognitoTabs.isNotEmpty(),
-                            onToggleAdBlock = viewModel::setAdBlockEnabled,
-                            onOpenShield = { viewModel.openSheet(ActiveSheet.SHIELD) },
-                            onOpenOmnibox = viewModel::openOmniboxEditor,
-                            onOpenUrl = viewModel::navigateActiveTab,
-                            onOpenNewIncognitoTab = { viewModel.createNewTab(isIncognito = true) },
-                            onWipeIncognito = { viewModel.wipeAllIncognitoTabs() },
-                            onOpenBookmarks = { viewModel.openSheet(ActiveSheet.BOOKMARKS) },
-                            onOpenHistory = { viewModel.openSheet(ActiveSheet.HISTORY) },
-                            onOpenAddBookmark = { viewModel.openSheet(ActiveSheet.ADD_BOOKMARK) },
-                            onEditBookmark = viewModel::startEditBookmark
-                        )
+                    @Composable
+                    fun renderTabContent(targetTab: BrowserTab) {
+                        if (targetTab.isNewTab) {
+                            StartPage(
+                                isIncognito = targetTab.isIncognito,
+                                adBlockEnabled = state.privacySettings.adBlockEnabled,
+                                adsBlockedCount = if (targetTab.isIncognito) {
+                                    state.incognitoAdsBlockedSession.toLong()
+                                } else {
+                                    state.stats.totalAdsBlocked
+                                },
+                                trackersBlockedCount = if (targetTab.isIncognito) {
+                                    state.incognitoTrackersBlockedSession.toLong()
+                                } else {
+                                    state.stats.totalTrackersBlocked
+                                },
+                                searchEngine = state.privacySettings.searchEngine,
+                                bookmarks = state.bookmarks,
+                                hasIncognitoTabs = state.incognitoTabs.isNotEmpty(),
+                                onToggleAdBlock = viewModel::setAdBlockEnabled,
+                                onOpenShield = { viewModel.openSheet(ActiveSheet.SHIELD) },
+                                onOpenOmnibox = {
+                                    viewModel.focusSplitTab(targetTab.id)
+                                    viewModel.openOmniboxEditor()
+                                },
+                                onOpenUrl = { url ->
+                                    viewModel.focusSplitTab(targetTab.id)
+                                    viewModel.navigateActiveTab(url)
+                                },
+                                onOpenNewIncognitoTab = { viewModel.createNewTab(isIncognito = true) },
+                                onWipeIncognito = { viewModel.wipeAllIncognitoTabs() },
+                                onOpenBookmarks = { viewModel.openSheet(ActiveSheet.BOOKMARKS) },
+                                onOpenHistory = { viewModel.openSheet(ActiveSheet.HISTORY) },
+                                onOpenAddBookmark = { viewModel.openSheet(ActiveSheet.ADD_BOOKMARK) },
+                                onEditBookmark = viewModel::startEditBookmark
+                            )
+                        } else {
+                            BrowserWebViewSurface(
+                                tab = targetTab,
+                                pool = webViewPool
+                            )
+                        }
+                    }
+
+                    val partnerTab = state.splitPartnerTab
+                    if (partnerTab != null && !isInPipMode) {
+                        SplitViewContainer(
+                            activeTab = activeTab,
+                            partnerTab = partnerTab,
+                            primaryIsFirst = state.splitPrimaryIsFirst,
+                            splitRatio = state.splitRatio,
+                            orientation = state.splitOrientation,
+                            onRatioChange = viewModel::setSplitRatio,
+                            onFocusTab = viewModel::focusSplitTab,
+                            onSwapPanes = viewModel::swapSplitPanes,
+                            onCycleOrientation = viewModel::cycleSplitOrientation,
+                            onReloadTab = { tabId -> webViewPool.reload(tabId) },
+                            onCloseSplit = viewModel::closeSplitView
+                        ) { paneTab, _ ->
+                            renderTabContent(paneTab)
+                        }
                     } else {
-                        BrowserWebViewSurface(
-                            tab = activeTab,
-                            pool = webViewPool
-                        )
-                        if (pullProgress > 0.05f) {
+                        renderTabContent(activeTab)
+                        if (!activeTab.isNewTab && pullProgress > 0.05f && !isInPipMode) {
                             Surface(
                                 shape = CircleShape,
                                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -1348,6 +1472,55 @@ private fun PerisaiBrowserApp(
                                     modifier = Modifier
                                         .padding(8.dp)
                                         .size(20.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    // Draggable & resizable in-app floating mini-browser window
+                    val floatTab = state.floatingTab
+                    if (floatTab != null && !isInPipMode && !state.isOmniboxEditing && customVideoView == null) {
+                        FloatingBrowserWindow(
+                            tab = floatTab,
+                            isMinimized = state.isFloatingMinimized,
+                            widthDp = state.floatingWidthDp,
+                            heightDp = state.floatingHeightDp,
+                            offsetXDp = state.floatingOffsetXDp,
+                            offsetYDp = state.floatingOffsetYDp,
+                            onBoundsChange = viewModel::updateFloatingBounds,
+                            onToggleMinimize = viewModel::setFloatingMinimized,
+                            onMaximize = viewModel::maximizeFloatingWindow,
+                            onBack = { webViewPool.goBack(floatTab.id) },
+                            onReload = { webViewPool.reload(floatTab.id) },
+                            onClose = viewModel::closeFloatingWindow
+                        ) {
+                            if (floatTab.isNewTab) {
+                                StartPage(
+                                    isIncognito = floatTab.isIncognito,
+                                    adBlockEnabled = state.privacySettings.adBlockEnabled,
+                                    adsBlockedCount = state.stats.totalAdsBlocked,
+                                    trackersBlockedCount = state.stats.totalTrackersBlocked,
+                                    searchEngine = state.privacySettings.searchEngine,
+                                    bookmarks = state.bookmarks,
+                                    hasIncognitoTabs = state.incognitoTabs.isNotEmpty(),
+                                    onToggleAdBlock = viewModel::setAdBlockEnabled,
+                                    onOpenShield = { viewModel.openSheet(ActiveSheet.SHIELD) },
+                                    onOpenOmnibox = {
+                                        viewModel.maximizeFloatingWindow()
+                                        viewModel.openOmniboxEditor()
+                                    },
+                                    onOpenUrl = { url -> viewModel.navigateTab(floatTab.id, url) },
+                                    onOpenNewIncognitoTab = { viewModel.createNewTab(isIncognito = true) },
+                                    onWipeIncognito = { viewModel.wipeAllIncognitoTabs() },
+                                    onOpenBookmarks = { viewModel.openSheet(ActiveSheet.BOOKMARKS) },
+                                    onOpenHistory = { viewModel.openSheet(ActiveSheet.HISTORY) },
+                                    onOpenAddBookmark = { viewModel.openSheet(ActiveSheet.ADD_BOOKMARK) },
+                                    onEditBookmark = viewModel::startEditBookmark
+                                )
+                            } else {
+                                BrowserWebViewSurface(
+                                    tab = floatTab,
+                                    pool = webViewPool
                                 )
                             }
                         }
@@ -1421,7 +1594,7 @@ private fun PerisaiBrowserApp(
 
                     // Discreet floating pill when toolbar auto-hides during reading
                     androidx.compose.animation.AnimatedVisibility(
-                        visible = !state.isOmniboxEditing && !activeTab.isNewTab && !showToolbar,
+                        visible = !isInPipMode && !state.isOmniboxEditing && !activeTab.isNewTab && !showToolbar,
                         enter = fadeIn(),
                         exit = fadeOut(),
                         modifier = Modifier
@@ -1675,7 +1848,9 @@ private fun PerisaiBrowserApp(
                     onSetTabGroup = viewModel::setTabGroup,
                     onNewIncognitoTab = { viewModel.createNewTab(isIncognito = true) },
                     onCloseAllNormal = viewModel::closeAllNormalTabs,
-                    onWipeAllIncognito = { viewModel.wipeAllIncognitoTabs() }
+                    onWipeAllIncognito = { viewModel.wipeAllIncognitoTabs() },
+                    onOpenInSplitView = viewModel::openTabInSplitView,
+                    onOpenInFloatingWindow = viewModel::openTabInFloatingWindow
                 )
 
                 ActiveSheet.SHIELD -> AdBlockShieldSheet(
@@ -1748,7 +1923,9 @@ private fun PerisaiBrowserApp(
                             context = lp,
                             onOpenInNewTab = viewModel::openLongPressInNewTab,
                             onCopyUrl = viewModel::copyLongPressUrl,
-                            onSaveImage = viewModel::downloadLongPressImage
+                            onSaveImage = viewModel::downloadLongPressImage,
+                            onOpenInSplitView = viewModel::openUrlInSplitView,
+                            onOpenInFloatingWindow = viewModel::openUrlInFloatingWindow
                         )
                     }
                 }
@@ -1792,7 +1969,21 @@ private fun PerisaiBrowserApp(
                     },
                     onOpenUserScripts = { viewModel.openSheet(ActiveSheet.USERSCRIPTS) },
                     onOpenDevTools = { viewModel.openSheet(ActiveSheet.DEVTOOLS) },
-                    onOpenSettings = { viewModel.openSheet(ActiveSheet.SETTINGS) }
+                    onOpenSettings = { viewModel.openSheet(ActiveSheet.SETTINGS) },
+                    isSplitViewActive = state.isSplitViewActive,
+                    isFloatingWindowActive = state.floatingTab != null,
+                    isSystemFloatingActive = isSystemFloatingActive,
+                    onToggleSplitView = viewModel::toggleSplitView,
+                    onToggleFloatingWindow = viewModel::toggleFloatingWindow,
+                    onToggleSystemFloatingWindow = {
+                        if (isSystemFloatingActive) {
+                            viewModel.closeSheet()
+                            FloatingWindowService.stop(context)
+                        } else {
+                            viewModel.launchSystemFloatingWindow()
+                        }
+                    },
+                    onEnterPipMode = viewModel::requestPipMode
                 )
 
                 ActiveSheet.USERSCRIPTS -> UserScriptsSheet(
@@ -1903,7 +2094,11 @@ private fun PerisaiBrowserApp(
                     onSetWakeLock = viewModel::setWakeLock,
                     onOpenBatterySettings = viewModel::openBatterySettings,
                     onOpenSitePermissions = { viewModel.openSheet(ActiveSheet.SITE_PERMISSIONS) },
-                    onResetStats = viewModel::resetAdBlockStats
+                    onResetStats = viewModel::resetAdBlockStats,
+                    onOpenExternalSettings = { isExternalIntentActive = true },
+                    onMessage = { msg ->
+                        coroutineScope.launch { snackbarHostState.showSnackbar(msg) }
+                    }
                 )
 
                 else -> Unit

@@ -6,8 +6,8 @@
         android:icon="@drawable/ic_shortcut_incognito"
         android:shortcutShortLabel="@string/shortcut_incognito">
         <intent
-            android:action="com.aistudio.perisaibrowser.action.NEW_INCOGNITO_TAB"
-            android:targetPackage="com.aistudio.perisaibrowser.xvkqtm"
+            android:action="com.perisaibrowser.action.NEW_INCOGNITO_TAB"
+            android:targetPackage="com.perisaibrowser"
             android:targetClass="com.example.MainActivity" />
     </shortcut>
     <shortcut
@@ -16,8 +16,8 @@
         android:icon="@drawable/ic_shortcut_new_tab"
         android:shortcutShortLabel="@string/shortcut_new_tab">
         <intent
-            android:action="com.aistudio.perisaibrowser.action.NEW_TAB"
-            android:targetPackage="com.aistudio.perisaibrowser.xvkqtm"
+            android:action="com.perisaibrowser.action.NEW_TAB"
+            android:targetPackage="com.perisaibrowser"
             android:targetClass="com.example.MainActivity" />
     </shortcut>
     <shortcut
@@ -26,8 +26,8 @@
         android:icon="@drawable/ic_shortcut_downloads"
         android:shortcutShortLabel="@string/shortcut_downloads">
         <intent
-            android:action="com.aistudio.perisaibrowser.action.OPEN_DOWNLOADS"
-            android:targetPackage="com.aistudio.perisaibrowser.xvkqtm"
+            android:action="com.perisaibrowser.action.OPEN_DOWNLOADS"
+            android:targetPackage="com.perisaibrowser"
             android:targetClass="com.example.MainActivity" />
     </shortcut>
 </shortcuts>

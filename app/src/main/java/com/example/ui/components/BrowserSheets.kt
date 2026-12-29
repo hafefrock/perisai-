@@ -29,9 +29,11 @@ import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DeleteSweep
+import androidx.compose.material.icons.outlined.PictureInPictureAlt
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.Splitscreen
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
@@ -83,7 +85,9 @@ fun TabsSwitcherSheet(
     onSetTabGroup: (tabId: String, groupName: String) -> Unit = { _, _ -> },
     onNewIncognitoTab: () -> Unit,
     onCloseAllNormal: () -> Unit = {},
-    onWipeAllIncognito: () -> Unit
+    onWipeAllIncognito: () -> Unit,
+    onOpenInSplitView: (tabId: String) -> Unit = {},
+    onOpenInFloatingWindow: (tabId: String) -> Unit = {}
 ) {
     val extras = LocalPerisaiExtras.current
     val activeTab = tabs.firstOrNull { it.id == activeTabId }
@@ -239,7 +243,9 @@ fun TabsSwitcherSheet(
                         isActive = tab.id == activeTabId,
                         onClick = { onSelectTab(tab.id) },
                         onClose = { onCloseTab(tab.id) },
-                        onChangeGroup = { newGroup -> onSetTabGroup(tab.id, newGroup) }
+                        onChangeGroup = { newGroup -> onSetTabGroup(tab.id, newGroup) },
+                        onOpenInSplit = { onOpenInSplitView(tab.id) },
+                        onOpenInFloating = { onOpenInFloatingWindow(tab.id) }
                     )
                 }
             }
@@ -349,7 +355,9 @@ private fun TabPreviewCard(
     isActive: Boolean,
     onClick: () -> Unit,
     onClose: () -> Unit,
-    onChangeGroup: (String) -> Unit = {}
+    onChangeGroup: (String) -> Unit = {},
+    onOpenInSplit: () -> Unit = {},
+    onOpenInFloating: () -> Unit = {}
 ) {
     val extras = LocalPerisaiExtras.current
     var showGroupMenu by remember { mutableStateOf(false) }
@@ -459,6 +467,64 @@ private fun TabPreviewCard(
                             color = extras.shieldGreen,
                             maxLines = 1,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+            }
+
+            // Quick multi-window actions per tab
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(end = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    onClick = onOpenInSplit,
+                    shape = RoundedCornerShape(4.dp),
+                    color = if (tab.isIncognito) Color(0xFF31313A) else MaterialTheme.colorScheme.surfaceContainer,
+                    modifier = Modifier.testTag("tab_card_split_${tab.id}")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Splitscreen,
+                            contentDescription = "Buka di Split View",
+                            tint = if (tab.isIncognito) Color(0xFFB4A0FF) else MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(12.dp)
+                        )
+                        Text(
+                            text = "Split",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (tab.isIncognito) Color.White else MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+                Surface(
+                    onClick = onOpenInFloating,
+                    shape = RoundedCornerShape(4.dp),
+                    color = if (tab.isIncognito) Color(0xFF31313A) else MaterialTheme.colorScheme.surfaceContainer,
+                    modifier = Modifier.testTag("tab_card_float_${tab.id}")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.PictureInPictureAlt,
+                            contentDescription = "Buka di jendela mengambang",
+                            tint = if (tab.isIncognito) Color(0xFFB4A0FF) else MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(12.dp)
+                        )
+                        Text(
+                            text = "Float",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (tab.isIncognito) Color.White else MaterialTheme.colorScheme.onSurface
                         )
                     }
                 }

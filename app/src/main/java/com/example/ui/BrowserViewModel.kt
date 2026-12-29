@@ -171,11 +171,15 @@ class BrowserViewModel(
     }
 
     fun navigateActiveTab(url: String) {
+        navigateTab(_uiState.value.activeTab.id, url)
+    }
+
+    fun navigateTab(tabId: String, url: String) {
         if (!UrlSafety.isSafeWebUrl(url)) {
             _effects.tryEmit(BrowserEffect.ShowMessage("Alamat situs tidak aman diblokir."))
             return
         }
-        val activeId = _uiState.value.activeTab.id
+        val targetId = tabId.takeIf { id -> _uiState.value.tabs.any { it.id == id } } ?: return
         val settings = _uiState.value.privacySettings
         val nextHost = UrlSafety.extractHost(url)
         _uiState.update { state ->
@@ -183,7 +187,7 @@ class BrowserViewModel(
                 activeSheet = ActiveSheet.NONE,
                 isOmniboxEditing = false,
                 tabs = state.tabs.map { tab ->
-                    if (tab.id == activeId) {
+                    if (tab.id == targetId) {
                         val autoDesktop = !tab.isIncognito &&
                             url != PERISAI_NEWTAB_URL &&
                             nextHost in settings.desktopHosts
@@ -206,7 +210,7 @@ class BrowserViewModel(
             )
         }
         if (url != PERISAI_NEWTAB_URL) {
-            _effects.tryEmit(BrowserEffect.WebLoadUrl(activeId, url))
+            _effects.tryEmit(BrowserEffect.WebLoadUrl(targetId, url))
         }
     }
 
@@ -386,9 +390,13 @@ class BrowserViewModel(
 
     fun selectTab(tabId: String) {
         if (_uiState.value.tabs.none { it.id == tabId }) return
-        _uiState.update {
-            it.copy(
+        _uiState.update { state ->
+            val clearSplit = state.splitPartnerTabId == tabId
+            val nextFloating = if (state.floatingTabId == tabId) null else state.floatingTabId
+            state.copy(
                 activeTabId = tabId,
+                splitPartnerTabId = if (clearSplit) state.activeTabId.takeIf { it != tabId } else state.splitPartnerTabId,
+                floatingTabId = nextFloating,
                 activeSheet = ActiveSheet.NONE,
                 isOmniboxEditing = false
             )
@@ -422,6 +430,8 @@ class BrowserViewModel(
                 it.copy(
                     tabs = remaining,
                     activeTabId = nextActive,
+                    splitPartnerTabId = it.splitPartnerTabId?.takeIf { id -> id != tabId && id != nextActive && remaining.any { t -> t.id == id } },
+                    floatingTabId = it.floatingTabId?.takeIf { id -> id != tabId && remaining.any { t -> t.id == id } },
                     incognitoAdsBlockedSession = if (wasLastIncognito) 0 else it.incognitoAdsBlockedSession,
                     incognitoTrackersBlockedSession = if (wasLastIncognito) 0 else it.incognitoTrackersBlockedSession
                 )
@@ -466,6 +476,8 @@ class BrowserViewModel(
             it.copy(
                 tabs = finalTabs,
                 activeTabId = nextActiveId,
+                splitPartnerTabId = it.splitPartnerTabId?.takeIf { id -> id != nextActiveId && finalTabs.any { t -> t.id == id } },
+                floatingTabId = it.floatingTabId?.takeIf { id -> finalTabs.any { t -> t.id == id } },
                 activeSheet = ActiveSheet.NONE,
                 isReaderModeOpen = false
             )
@@ -518,6 +530,8 @@ class BrowserViewModel(
             it.copy(
                 tabs = finalTabs,
                 activeTabId = nextActiveId,
+                splitPartnerTabId = it.splitPartnerTabId?.takeIf { id -> id != nextActiveId && finalTabs.any { t -> t.id == id } },
+                floatingTabId = it.floatingTabId?.takeIf { id -> finalTabs.any { t -> t.id == id } },
                 activeSheet = if (it.activeSheet == ActiveSheet.TABS) ActiveSheet.TABS else ActiveSheet.NONE,
                 incognitoAdsBlockedSession = 0,
                 incognitoTrackersBlockedSession = 0
@@ -541,6 +555,9 @@ class BrowserViewModel(
                 it.copy(
                     tabs = listOf(freshTab),
                     activeTabId = freshTab.id,
+                    splitPartnerTabId = null,
+                    floatingTabId = null,
+                    isFloatingMinimized = false,
                     activeSheet = ActiveSheet.NONE,
                     isOmniboxEditing = false,
                     isReaderModeOpen = false,
@@ -578,6 +595,275 @@ class BrowserViewModel(
     fun openLongPressInNewTab(url: String, incognito: Boolean) {
         if (!UrlSafety.isSafeWebUrl(url)) return
         createNewTab(isIncognito = incognito, initialUrl = url)
+    }
+
+    // ---- In-App Split View ----
+
+    fun toggleSplitView() {
+        val state = _uiState.value
+        if (state.isSplitViewActive) {
+            closeSplitView()
+            return
+        }
+        val active = state.activeTab
+        val existingOther = state.tabs.firstOrNull {
+            it.id != active.id && it.id != state.floatingTabId && !it.isNewTab
+        } ?: state.tabs.firstOrNull { it.id != active.id && it.id != state.floatingTabId }
+
+        if (existingOther != null) {
+            _uiState.update {
+                it.copy(
+                    splitPartnerTabId = existingOther.id,
+                    splitPrimaryIsFirst = true,
+                    activeSheet = ActiveSheet.NONE,
+                    isOmniboxEditing = false
+                )
+            }
+        } else {
+            val newPartner = BrowserTab(
+                isIncognito = active.isIncognito,
+                title = if (active.isIncognito) "Tab Incognito" else "Tab Baru",
+                groupName = active.groupName
+            )
+            _uiState.update {
+                it.copy(
+                    tabs = it.tabs + newPartner,
+                    splitPartnerTabId = newPartner.id,
+                    splitPrimaryIsFirst = true,
+                    activeSheet = ActiveSheet.NONE,
+                    isOmniboxEditing = false
+                )
+            }
+        }
+    }
+
+    fun openTabInSplitView(tabId: String) {
+        val state = _uiState.value
+        val target = state.tabs.firstOrNull { it.id == tabId } ?: return
+        if (target.id == state.activeTab.id) {
+            toggleSplitView()
+            return
+        }
+        _uiState.update {
+            it.copy(
+                splitPartnerTabId = target.id,
+                floatingTabId = if (it.floatingTabId == target.id) null else it.floatingTabId,
+                splitPrimaryIsFirst = true,
+                activeSheet = ActiveSheet.NONE,
+                isOmniboxEditing = false
+            )
+        }
+    }
+
+    fun openUrlInSplitView(url: String, isIncognito: Boolean) {
+        if (!UrlSafety.isSafeWebUrl(url)) return
+        val newTab = BrowserTab(
+            url = url,
+            title = UrlSafety.extractHost(url).ifBlank { "Memuat…" },
+            isIncognito = isIncognito,
+            isLoading = true,
+            progress = 10
+        )
+        _uiState.update {
+            it.copy(
+                tabs = it.tabs + newTab,
+                splitPartnerTabId = newTab.id,
+                splitPrimaryIsFirst = true,
+                activeSheet = ActiveSheet.NONE,
+                longPressContext = null,
+                isOmniboxEditing = false
+            )
+        }
+        _effects.tryEmit(BrowserEffect.ShowMessage("Dibuka di Split View."))
+    }
+
+    fun focusSplitTab(tabId: String) {
+        val state = _uiState.value
+        val partnerId = state.splitPartnerTabId ?: return
+        if (tabId == state.activeTabId || tabId != partnerId) return
+        _uiState.update {
+            it.copy(
+                activeTabId = partnerId,
+                splitPartnerTabId = state.activeTabId,
+                splitPrimaryIsFirst = !state.splitPrimaryIsFirst
+            )
+        }
+    }
+
+    fun swapSplitPanes() {
+        _uiState.update { state ->
+            if (!state.isSplitViewActive) state
+            else state.copy(splitPrimaryIsFirst = !state.splitPrimaryIsFirst)
+        }
+    }
+
+    fun setSplitRatio(ratio: Float) {
+        val clamped = ratio.coerceIn(0.25f, 0.75f)
+        _uiState.update { it.copy(splitRatio = clamped) }
+    }
+
+    fun cycleSplitOrientation() {
+        _uiState.update { state ->
+            val next = when (state.splitOrientation) {
+                SplitOrientation.AUTO -> SplitOrientation.VERTICAL
+                SplitOrientation.VERTICAL -> SplitOrientation.HORIZONTAL
+                SplitOrientation.HORIZONTAL -> SplitOrientation.AUTO
+            }
+            state.copy(splitOrientation = next)
+        }
+    }
+
+    fun closeSplitView() {
+        _uiState.update { it.copy(splitPartnerTabId = null, splitPrimaryIsFirst = true) }
+    }
+
+    // ---- In-App Floating Mini-Browser Window ----
+
+    fun toggleFloatingWindow() {
+        val state = _uiState.value
+        if (state.floatingTab != null) {
+            closeFloatingWindow()
+            return
+        }
+        val active = state.activeTab
+        val existingOther = state.tabs.firstOrNull {
+            it.id != active.id && it.id != state.splitPartnerTabId
+        }
+        if (existingOther != null && !active.isNewTab) {
+            openTabInFloatingWindow(existingOther.id)
+        } else {
+            val floatTab = BrowserTab(
+                url = if (active.isNewTab) PERISAI_NEWTAB_URL else active.url,
+                title = if (active.isNewTab) "Jendela Mini" else active.title,
+                isIncognito = active.isIncognito,
+                isLoading = !active.isNewTab,
+                progress = if (active.isNewTab) 0 else 10,
+                groupName = active.groupName
+            )
+            _uiState.update {
+                it.copy(
+                    tabs = it.tabs + floatTab,
+                    floatingTabId = floatTab.id,
+                    isFloatingMinimized = false,
+                    activeSheet = ActiveSheet.NONE,
+                    isOmniboxEditing = false
+                )
+            }
+        }
+    }
+
+    fun openTabInFloatingWindow(tabId: String) {
+        val state = _uiState.value
+        if (state.tabs.none { it.id == tabId }) return
+        _uiState.update { current ->
+            val nextActive = if (current.activeTabId == tabId) {
+                current.tabs.firstOrNull { it.id != tabId }?.id ?: current.activeTabId
+            } else {
+                current.activeTabId
+            }
+            val shouldClose = nextActive == tabId
+            if (shouldClose) {
+                val bgTab = BrowserTab(isIncognito = current.activeTab.isIncognito)
+                current.copy(
+                    tabs = current.tabs + bgTab,
+                    activeTabId = bgTab.id,
+                    floatingTabId = tabId,
+                    splitPartnerTabId = current.splitPartnerTabId?.takeIf { id -> id != tabId && id != bgTab.id },
+                    isFloatingMinimized = false,
+                    activeSheet = ActiveSheet.NONE,
+                    isOmniboxEditing = false
+                )
+            } else {
+                current.copy(
+                    activeTabId = nextActive,
+                    floatingTabId = tabId,
+                    splitPartnerTabId = current.splitPartnerTabId?.takeIf { id -> id != tabId && id != nextActive },
+                    isFloatingMinimized = false,
+                    activeSheet = ActiveSheet.NONE,
+                    isOmniboxEditing = false
+                )
+            }
+        }
+    }
+
+    fun openUrlInFloatingWindow(url: String, isIncognito: Boolean) {
+        if (!UrlSafety.isSafeWebUrl(url)) return
+        val newTab = BrowserTab(
+            url = url,
+            title = UrlSafety.extractHost(url).ifBlank { "Memuat…" },
+            isIncognito = isIncognito,
+            isLoading = true,
+            progress = 10
+        )
+        _uiState.update {
+            it.copy(
+                tabs = it.tabs + newTab,
+                floatingTabId = newTab.id,
+                isFloatingMinimized = false,
+                activeSheet = ActiveSheet.NONE,
+                longPressContext = null,
+                isOmniboxEditing = false
+            )
+        }
+        _effects.tryEmit(BrowserEffect.ShowMessage("Dibuka di jendela mengambang."))
+    }
+
+    fun setFloatingMinimized(minimized: Boolean) {
+        _uiState.update { it.copy(isFloatingMinimized = minimized) }
+    }
+
+    fun maximizeFloatingWindow() {
+        val floatId = _uiState.value.floatingTabId ?: return
+        _uiState.update { state ->
+            if (state.tabs.none { it.id == floatId }) {
+                state.copy(floatingTabId = null, isFloatingMinimized = false)
+            } else {
+                state.copy(
+                    activeTabId = floatId,
+                    floatingTabId = null,
+                    isFloatingMinimized = false,
+                    splitPartnerTabId = state.splitPartnerTabId?.takeIf { it != floatId }
+                )
+            }
+        }
+    }
+
+    fun closeFloatingWindow() {
+        _uiState.update { it.copy(floatingTabId = null, isFloatingMinimized = false) }
+    }
+
+    fun updateFloatingBounds(
+        widthDp: Float? = null,
+        heightDp: Float? = null,
+        offsetXDp: Float? = null,
+        offsetYDp: Float? = null
+    ) {
+        _uiState.update { state ->
+            state.copy(
+                floatingWidthDp = widthDp ?: state.floatingWidthDp,
+                floatingHeightDp = heightDp ?: state.floatingHeightDp,
+                floatingOffsetXDp = offsetXDp ?: state.floatingOffsetXDp,
+                floatingOffsetYDp = offsetYDp ?: state.floatingOffsetYDp
+            )
+        }
+    }
+
+    fun launchSystemFloatingWindow() {
+        val active = _uiState.value.activeTab
+        val url = if (active.isNewTab || active.isLocalFile) "https://duckduckgo.com" else active.url
+        _uiState.update { it.copy(activeSheet = ActiveSheet.NONE) }
+        _effects.tryEmit(
+            BrowserEffect.LaunchSystemFloatingWindow(
+                url = url,
+                title = active.title,
+                isIncognito = active.isIncognito
+            )
+        )
+    }
+
+    fun requestPipMode() {
+        _uiState.update { it.copy(activeSheet = ActiveSheet.NONE) }
+        _effects.tryEmit(BrowserEffect.EnterPipMode)
     }
 
     fun copyLongPressUrl(url: String) {

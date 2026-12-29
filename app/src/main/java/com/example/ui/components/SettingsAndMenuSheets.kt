@@ -42,13 +42,16 @@ import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.MovieCreation
+import androidx.compose.material.icons.outlined.OpenInBrowser
 import androidx.compose.material.icons.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Pause
+import androidx.compose.material.icons.outlined.PictureInPictureAlt
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.Splitscreen
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material.icons.outlined.Videocam
@@ -132,7 +135,14 @@ fun OverflowMenuSheet(
     onOpenVideoExportGuide: () -> Unit,
     onOpenUserScripts: () -> Unit,
     onOpenDevTools: () -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    isSplitViewActive: Boolean = false,
+    isFloatingWindowActive: Boolean = false,
+    isSystemFloatingActive: Boolean = false,
+    onToggleSplitView: () -> Unit = {},
+    onToggleFloatingWindow: () -> Unit = {},
+    onToggleSystemFloatingWindow: () -> Unit = {},
+    onEnterPipMode: () -> Unit = {}
 ) {
     val extras = LocalPerisaiExtras.current
     Column(
@@ -206,6 +216,48 @@ fun OverflowMenuSheet(
                 onClick = onCopyUrl,
                 enabled = !tab.isNewTab && !tab.isLocalFile,
                 modifier = Modifier.weight(1f)
+            )
+        }
+
+        // Multitasking row: in-app Split View, In-App Mini Window, System Floating Window, PiP
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            MenuTile(
+                icon = Icons.Outlined.Splitscreen,
+                label = if (isSplitViewActive) "Tutup Split" else "Split View",
+                onClick = onToggleSplitView,
+                active = isSplitViewActive,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("menu_tile_split_view")
+            )
+            MenuTile(
+                icon = Icons.Outlined.PictureInPictureAlt,
+                label = if (isFloatingWindowActive) "Tutup Mini" else "Mini Win",
+                onClick = onToggleFloatingWindow,
+                active = isFloatingWindowActive,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("menu_tile_floating_window")
+            )
+            MenuTile(
+                icon = Icons.Outlined.OpenInBrowser,
+                label = if (isSystemFloatingActive) "Tutup Float" else "Float Luar",
+                onClick = onToggleSystemFloatingWindow,
+                active = isSystemFloatingActive,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("menu_tile_system_floating")
+            )
+            MenuTile(
+                icon = Icons.Outlined.PictureInPictureAlt,
+                label = "Mode PiP",
+                onClick = onEnterPipMode,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("menu_tile_pip_mode")
             )
         }
 
@@ -678,7 +730,9 @@ fun SettingsSheet(
     onSetWakeLock: (Boolean) -> Unit,
     onOpenBatterySettings: () -> Unit,
     onOpenSitePermissions: () -> Unit,
-    onResetStats: () -> Unit
+    onResetStats: () -> Unit,
+    onOpenExternalSettings: () -> Unit = {},
+    onMessage: (String) -> Unit = {}
 ) {
     val extras = LocalPerisaiExtras.current
     LazyColumn(
@@ -909,6 +963,15 @@ fun SettingsSheet(
                     onClick = onOpenBatterySettings
                 )
             }
+        }
+
+        // Group 5c: Izin Sistem Android (one-tap batch grant + Overlay & App Info shortcuts)
+        item {
+            SettingSectionLabel("Izin Sistem Android")
+            SystemPermissionsCard(
+                onOpenExternalSettings = onOpenExternalSettings,
+                onMessage = onMessage
+            )
         }
 
         // Group 6: Tindakan
@@ -1336,7 +1399,9 @@ fun LongPressContextSheet(
     context: LongPressContext,
     onOpenInNewTab: (url: String, incognito: Boolean) -> Unit,
     onCopyUrl: (url: String) -> Unit,
-    onSaveImage: (url: String, incognito: Boolean) -> Unit
+    onSaveImage: (url: String, incognito: Boolean) -> Unit,
+    onOpenInSplitView: (url: String, incognito: Boolean) -> Unit = { _, _ -> },
+    onOpenInFloatingWindow: (url: String, incognito: Boolean) -> Unit = { _, _ -> }
 ) {
     val extras = LocalPerisaiExtras.current
     val displayUrl = context.linkUrl ?: context.imageUrl.orEmpty()
@@ -1367,6 +1432,18 @@ fun LongPressContextSheet(
                     icon = Icons.Rounded.VisibilityOff,
                     title = "Buka di Incognito",
                     onClick = { onOpenInNewTab(link, true) }
+                )
+                HorizontalDivider(color = extras.dividerSubtle)
+                MenuListRow(
+                    icon = Icons.Outlined.Splitscreen,
+                    title = "Buka di Split View",
+                    onClick = { onOpenInSplitView(link, context.isIncognito) }
+                )
+                HorizontalDivider(color = extras.dividerSubtle)
+                MenuListRow(
+                    icon = Icons.Outlined.PictureInPictureAlt,
+                    title = "Buka di Jendela Mengambang",
+                    onClick = { onOpenInFloatingWindow(link, context.isIncognito) }
                 )
                 HorizontalDivider(color = extras.dividerSubtle)
                 MenuListRow(

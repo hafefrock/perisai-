@@ -139,6 +139,12 @@ enum class ActiveSheet {
     RECORDINGS
 }
 
+enum class SplitOrientation(val label: String) {
+    AUTO("Otomatis"),
+    VERTICAL("Atas-Bawah"),
+    HORIZONTAL("Kiri-Kanan")
+}
+
 data class BrowserUiState(
     val tabs: List<BrowserTab> = listOf(BrowserTab()),
     val activeTabId: String = "",
@@ -164,10 +170,33 @@ data class BrowserUiState(
     val stats: AdBlockStats = AdBlockStats(),
     val privacySettings: PrivacySettings = PrivacySettings(),
     val incognitoAdsBlockedSession: Int = 0,
-    val incognitoTrackersBlockedSession: Int = 0
+    val incognitoTrackersBlockedSession: Int = 0,
+    // In-app resizable split view state (activeTabId is always the focused pane)
+    val splitPartnerTabId: String? = null,
+    val splitPrimaryIsFirst: Boolean = true,
+    val splitRatio: Float = 0.5f,
+    val splitOrientation: SplitOrientation = SplitOrientation.AUTO,
+    // In-app draggable & resizable floating mini-browser window state
+    val floatingTabId: String? = null,
+    val isFloatingMinimized: Boolean = false,
+    val floatingWidthDp: Float = 290f,
+    val floatingHeightDp: Float = 380f,
+    val floatingOffsetXDp: Float = 16f,
+    val floatingOffsetYDp: Float = 48f
 ) {
     val activeTab: BrowserTab
         get() = tabs.firstOrNull { it.id == activeTabId } ?: tabs.first()
+
+    val splitPartnerTab: BrowserTab?
+        get() = splitPartnerTabId
+            ?.takeIf { it != activeTab.id }
+            ?.let { partnerId -> tabs.firstOrNull { it.id == partnerId } }
+
+    val isSplitViewActive: Boolean
+        get() = splitPartnerTab != null
+
+    val floatingTab: BrowserTab?
+        get() = floatingTabId?.let { id -> tabs.firstOrNull { it.id == id } }
 
     val normalTabs: List<BrowserTab>
         get() = tabs.filter { !it.isIncognito }
@@ -223,5 +252,7 @@ sealed interface BrowserEffect {
     data class PauseOkHttpDownload(val id: Long) : BrowserEffect
     data class CancelOkHttpDownload(val id: Long) : BrowserEffect
     data class OpenUriSafely(val uriString: String, val mimeType: String) : BrowserEffect
+    data class LaunchSystemFloatingWindow(val url: String, val title: String, val isIncognito: Boolean) : BrowserEffect
+    data object EnterPipMode : BrowserEffect
 }
 

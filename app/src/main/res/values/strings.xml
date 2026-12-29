@@ -19,4 +19,6 @@
     <string name="shortcut_downloads">Unduhan</string>
     <string name="keep_alive_channel_name">Layanan Latar Belakang</string>
     <string name="keep_alive_notif_title">Perisai Aktif</string>
+    <string name="floating_window_channel_name">Jendela Mengambang</string>
+    <string name="floating_window_notif_title">Perisai Mengambang</string>
 </resources>
