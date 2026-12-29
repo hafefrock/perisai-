@@ -1,5 +1,6 @@
 package com.example.ui
 
+import android.webkit.URLUtil
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -7,14 +8,20 @@ import com.example.data.BrowserRepository
 import com.example.data.local.BookmarkEntry
 import com.example.data.local.DownloadEntry
 import com.example.data.local.AccentColor
+import com.example.data.local.RecordResolution
 import com.example.data.local.SearchEngine
 import com.example.data.local.ThemeMode
 import com.example.data.local.UserAgentPreset
+import com.example.data.local.UserScriptEntry
 import com.example.engine.AdBlockEngine
 import com.example.engine.BlockCategory
+import com.example.engine.LOCAL_HTML_BASE_URL
+import com.example.engine.LocalProjectBundle
 import com.example.engine.PERISAI_NEWTAB_URL
 import com.example.engine.ResolvedNavigation
 import com.example.engine.UrlSafety
+import com.example.engine.UserScriptEngine
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -46,9 +53,12 @@ class BrowserViewModel(
     private var lastRecordedHistoryUrl: String = ""
     private var lastRecordedHistoryTime: Long = 0L
     private val incognitoSessionDownloads = MutableStateFlow<List<SessionDownloadItem>>(emptyList())
+    private val downloadSavedUris = MutableStateFlow<Map<Long, String>>(emptyMap())
     private var nextIncognitoDownloadId = -1L
     private var lastClosedNormalTabs: List<BrowserTab> = emptyList()
     private var lastClosedNormalActiveId: String = ""
+    private val nextConsoleLogId = AtomicLong(1L)
+    private val nextNetworkLogId = AtomicLong(1L)
 
     init {
         viewModelScope.launch {
@@ -76,6 +86,7 @@ class BrowserViewModel(
         }
         viewModelScope.launch {
             repository.privacySettings.collect { settings ->
+                adBlockEngine.setCommunityFiltersEnabled(settings.communityFiltersEnabled)
                 _uiState.update { it.copy(privacySettings = settings) }
             }
         }
@@ -85,7 +96,16 @@ class BrowserViewModel(
             }
         }
         viewModelScope.launch {
-            combine(repository.downloads, incognitoSessionDownloads) { persisted, inc ->
+            repository.userScripts.collect { scripts ->
+                _uiState.update { it.copy(userScripts = scripts) }
+            }
+        }
+        viewModelScope.launch {
+            combine(
+                repository.downloads,
+                incognitoSessionDownloads,
+                downloadSavedUris
+            ) { persisted, inc, uris ->
                 val normalItems = persisted.map {
                     SessionDownloadItem(
                         id = it.id,
@@ -93,13 +113,18 @@ class BrowserViewModel(
                         fileName = it.fileName,
                         host = it.host,
                         url = it.url,
+                        mimeType = it.mimeType,
                         sizeBytes = it.sizeBytes,
                         status = it.status,
                         isIncognito = false,
+                        savedUriString = uris[it.id],
                         createdAt = it.createdAt
                     )
                 }
-                (inc + normalItems).sortedByDescending { it.createdAt }
+                val incItems = inc.map { item ->
+                    item.copy(savedUriString = uris[item.id] ?: item.savedUriString)
+                }
+                (incItems + normalItems).sortedByDescending { it.createdAt }
             }.collect { combined ->
                 _uiState.update { it.copy(downloads = combined) }
             }
@@ -111,7 +136,7 @@ class BrowserViewModel(
         _uiState.update {
             it.copy(
                 isOmniboxEditing = true,
-                omniboxInput = if (current.isNewTab) "" else current.url
+                omniboxInput = if (current.isNewTab || current.isLocalFile) "" else current.url
             )
         }
     }
@@ -171,7 +196,10 @@ class BrowserViewModel(
                             adsBlocked = 0,
                             trackersBlocked = 0,
                             recentBlockedHosts = emptyList(),
-                            loadRequestVersion = tab.loadRequestVersion + 1
+                            loadRequestVersion = tab.loadRequestVersion + 1,
+                            localHtmlUri = null,
+                            localHtmlTitle = null,
+                            localProjectTreeUri = null
                         )
                     } else tab
                 }
@@ -180,6 +208,81 @@ class BrowserViewModel(
         if (url != PERISAI_NEWTAB_URL) {
             _effects.tryEmit(BrowserEffect.WebLoadUrl(activeId, url))
         }
+    }
+
+    fun openLocalHtmlPicker() {
+        _uiState.update { it.copy(activeSheet = ActiveSheet.NONE, isOmniboxEditing = false) }
+        _effects.tryEmit(BrowserEffect.OpenLocalHtmlPicker)
+    }
+
+    fun onLocalHtmlLoaded(targetTabId: String?, uriString: String, fileName: String, html: String) {
+        val tabId = targetTabId?.takeIf { id -> _uiState.value.tabs.any { it.id == id } }
+            ?: _uiState.value.activeTab.id
+        val cleanTitle = fileName.trim().ifBlank { "index.html" }
+        _uiState.update { state ->
+            state.copy(
+                activeSheet = ActiveSheet.NONE,
+                isOmniboxEditing = false,
+                isReaderModeOpen = false,
+                tabs = state.tabs.map { tab ->
+                    if (tab.id == tabId) {
+                        tab.copy(
+                            url = LOCAL_HTML_BASE_URL,
+                            title = cleanTitle,
+                            isLoading = true,
+                            progress = 20,
+                            adsBlocked = 0,
+                            trackersBlocked = 0,
+                            recentBlockedHosts = emptyList(),
+                            loadRequestVersion = tab.loadRequestVersion + 1,
+                            localHtmlUri = uriString,
+                            localHtmlTitle = cleanTitle,
+                            localProjectTreeUri = null
+                        )
+                    } else tab
+                }
+            )
+        }
+        _effects.tryEmit(BrowserEffect.LoadLocalHtmlContent(tabId, html, LOCAL_HTML_BASE_URL))
+    }
+
+    fun openLocalFolderPicker() {
+        _uiState.update { it.copy(activeSheet = ActiveSheet.NONE, isOmniboxEditing = false) }
+        _effects.tryEmit(BrowserEffect.OpenLocalFolderPicker)
+    }
+
+    fun onLocalProjectLoaded(targetTabId: String?, bundle: LocalProjectBundle, targetUrl: String?) {
+        val tabId = targetTabId?.takeIf { id -> _uiState.value.tabs.any { it.id == id } }
+            ?: _uiState.value.activeTab.id
+        val encodedEntry = bundle.entryPath.split('/').joinToString("/") { android.net.Uri.encode(it) }
+        val entryUrl = targetUrl?.takeIf { UrlSafety.isLocalHtmlUri(it) }
+            ?: (LOCAL_HTML_BASE_URL + encodedEntry)
+        val cleanTitle = bundle.folderName.ifBlank { bundle.entryPath }
+        _uiState.update { state ->
+            state.copy(
+                activeSheet = ActiveSheet.NONE,
+                isOmniboxEditing = false,
+                isReaderModeOpen = false,
+                tabs = state.tabs.map { tab ->
+                    if (tab.id == tabId) {
+                        tab.copy(
+                            url = entryUrl,
+                            title = cleanTitle,
+                            isLoading = true,
+                            progress = 20,
+                            adsBlocked = 0,
+                            trackersBlocked = 0,
+                            recentBlockedHosts = emptyList(),
+                            loadRequestVersion = tab.loadRequestVersion + 1,
+                            localHtmlUri = null,
+                            localHtmlTitle = cleanTitle,
+                            localProjectTreeUri = bundle.treeUri.toString()
+                        )
+                    } else tab
+                }
+            )
+        }
+        _effects.tryEmit(BrowserEffect.LoadLocalProject(tabId, bundle, entryUrl))
     }
 
     fun goHome() {
@@ -207,17 +310,28 @@ class BrowserViewModel(
         if (active.isNewTab) return
         if (active.isLoading) {
             _effects.tryEmit(BrowserEffect.WebStop(active.id))
+        } else if (active.localProjectTreeUri != null) {
+            _effects.tryEmit(
+                BrowserEffect.ReloadLocalProjectTree(active.id, active.localProjectTreeUri, active.url)
+            )
+        } else if (active.localHtmlUri != null) {
+            _effects.tryEmit(BrowserEffect.ReloadLocalHtmlUri(active.id, active.localHtmlUri))
         } else {
             _effects.tryEmit(BrowserEffect.WebReload(active.id))
         }
     }
 
-    fun createNewTab(isIncognito: Boolean, initialUrl: String = PERISAI_NEWTAB_URL) {
+    fun createNewTab(
+        isIncognito: Boolean,
+        initialUrl: String = PERISAI_NEWTAB_URL,
+        groupName: String = "Umum"
+    ) {
         val safeUrl = if (initialUrl != PERISAI_NEWTAB_URL && !UrlSafety.isSafeWebUrl(initialUrl)) {
             PERISAI_NEWTAB_URL
         } else {
             initialUrl
         }
+        val validGroup = if (!isIncognito && groupName in TAB_WORKSPACES) groupName else "Umum"
         val newTab = BrowserTab(
             url = safeUrl,
             title = when {
@@ -227,7 +341,8 @@ class BrowserViewModel(
             },
             isIncognito = isIncognito,
             isLoading = safeUrl != PERISAI_NEWTAB_URL,
-            progress = if (safeUrl != PERISAI_NEWTAB_URL) 10 else 0
+            progress = if (safeUrl != PERISAI_NEWTAB_URL) 10 else 0,
+            groupName = validGroup
         )
         _uiState.update { state ->
             state.copy(
@@ -242,6 +357,17 @@ class BrowserViewModel(
         if (isIncognito) {
             _effects.tryEmit(
                 BrowserEffect.ShowMessage("Mode Incognito aktif.")
+            )
+        }
+    }
+
+    fun setTabGroup(tabId: String, groupName: String) {
+        if (groupName !in TAB_WORKSPACES) return
+        _uiState.update { state ->
+            state.copy(
+                tabs = state.tabs.map { tab ->
+                    if (tab.id == tabId && !tab.isIncognito) tab.copy(groupName = groupName) else tab
+                }
             )
         }
     }
@@ -567,31 +693,40 @@ class BrowserViewModel(
 
     fun onPageStarted(tabId: String, url: String, canGoBack: Boolean, canGoForward: Boolean) {
         val desktopHosts = _uiState.value.privacySettings.desktopHosts
+        val isLocal = UrlSafety.isLocalHtmlUri(url)
         val nextHost = UrlSafety.extractHost(url)
         _uiState.update { state ->
             state.copy(
                 tabs = state.tabs.map { tab ->
                     if (tab.id == tabId) {
-                        val isSavedDesktop = !tab.isIncognito && nextHost in desktopHosts
+                        val isSavedDesktop = !tab.isIncognito && !isLocal && nextHost in desktopHosts
                         tab.copy(
                             url = url,
                             isLoading = true,
                             progress = 15,
                             canGoBack = canGoBack,
                             canGoForward = canGoForward,
-                            isDesktopMode = isSavedDesktop || (tab.isDesktopMode && UrlSafety.extractHost(tab.url) == nextHost),
+                            isDesktopMode = isSavedDesktop || (tab.isDesktopMode && !isLocal && UrlSafety.extractHost(tab.url) == nextHost),
                             adsBlocked = 0,
                             trackersBlocked = 0,
-                            recentBlockedHosts = emptyList()
+                            recentBlockedHosts = emptyList(),
+                            localHtmlUri = if (isLocal) tab.localHtmlUri else null,
+                            localHtmlTitle = if (isLocal) tab.localHtmlTitle else null,
+                            localProjectTreeUri = if (isLocal) tab.localProjectTreeUri else null
                         )
                     } else tab
-                }
+                },
+                networkLogsByTab = state.networkLogsByTab - tabId
             )
         }
     }
 
     fun onPageFinished(tabId: String, url: String, title: String?, canGoBack: Boolean, canGoForward: Boolean) {
-        val cleanTitle = title?.takeIf { it.isNotBlank() } ?: UrlSafety.extractHost(url).ifBlank { url }
+        val isLocal = UrlSafety.isLocalHtmlUri(url)
+        val existingLocalTitle = _uiState.value.tabs.firstOrNull { it.id == tabId }?.localHtmlTitle
+        val cleanTitle = title?.takeIf { it.isNotBlank() && it != LOCAL_HTML_BASE_URL && !it.startsWith(LOCAL_HTML_BASE_URL) }
+            ?: existingLocalTitle?.takeIf { isLocal }
+            ?: UrlSafety.extractHost(url).ifBlank { if (isLocal) "File Lokal" else url }
         var isIncognitoTab = false
         _uiState.update { state ->
             state.copy(
@@ -604,15 +739,18 @@ class BrowserViewModel(
                             isLoading = false,
                             progress = 100,
                             canGoBack = canGoBack,
-                            canGoForward = canGoForward
+                            canGoForward = canGoForward,
+                            localHtmlUri = if (isLocal) tab.localHtmlUri else null,
+                            localHtmlTitle = if (isLocal) tab.localHtmlTitle else null,
+                            localProjectTreeUri = if (isLocal) tab.localProjectTreeUri else null
                         )
                     } else tab
                 }
             )
         }
 
-        // Strict Incognito privacy rule: NEVER persist incognito visits to Room history!
-        if (!isIncognitoTab && UrlSafety.isSafeWebUrl(url) && url != PERISAI_NEWTAB_URL) {
+        // Strict Incognito privacy rule: NEVER persist incognito visits or local HTML previews to Room history!
+        if (!isIncognitoTab && !isLocal && UrlSafety.isSafeWebUrl(url) && url != PERISAI_NEWTAB_URL) {
             val now = System.currentTimeMillis()
             if (url != lastRecordedHistoryUrl || now - lastRecordedHistoryTime > 5_000L) {
                 lastRecordedHistoryUrl = url
@@ -722,7 +860,7 @@ class BrowserViewModel(
     fun toggleBookmarkActiveTab() {
         val state = _uiState.value
         val active = state.activeTab
-        if (active.isNewTab) return
+        if (active.isNewTab || active.isLocalFile) return
         val currentlySaved = state.isCurrentBookmarked
         viewModelScope.launch {
             repository.toggleBookmark(
@@ -923,6 +1061,156 @@ class BrowserViewModel(
         viewModelScope.launch { repository.setSearchEngine(engine) }
     }
 
+    fun setRecordResolution(resolution: RecordResolution) {
+        viewModelScope.launch { repository.setRecordResolution(resolution) }
+    }
+
+    fun setRecordFps(fps: Int) {
+        viewModelScope.launch { repository.setRecordFps(fps) }
+    }
+
+    fun setRecordMicAudio(enabled: Boolean) {
+        viewModelScope.launch { repository.setRecordMicAudio(enabled) }
+    }
+
+    fun setCommunityFiltersEnabled(enabled: Boolean) {
+        adBlockEngine.setCommunityFiltersEnabled(enabled)
+        viewModelScope.launch {
+            repository.setCommunityFiltersEnabled(enabled)
+            val active = _uiState.value.activeTab
+            if (!active.isNewTab) _effects.tryEmit(BrowserEffect.WebReload(active.id))
+        }
+    }
+
+    fun setHideCookieBanners(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.setHideCookieBanners(enabled)
+            val active = _uiState.value.activeTab
+            if (!active.isNewTab) _effects.tryEmit(BrowserEffect.WebReload(active.id))
+        }
+    }
+
+    fun saveUserScript(
+        id: Long,
+        name: String,
+        hostPattern: String,
+        scriptType: String,
+        code: String,
+        enabled: Boolean
+    ) {
+        val cleanCode = code.trim()
+        if (cleanCode.isEmpty()) {
+            _effects.tryEmit(BrowserEffect.ShowMessage("Kode skrip tidak boleh kosong."))
+            return
+        }
+        viewModelScope.launch {
+            repository.upsertUserScript(
+                UserScriptEntry(
+                    id = id,
+                    name = name.trim().ifBlank { "Skrip Baru" },
+                    hostPattern = hostPattern.trim().ifBlank { "*" },
+                    scriptType = if (scriptType.equals("CSS", ignoreCase = true)) "CSS" else "JS",
+                    code = cleanCode,
+                    enabled = enabled
+                )
+            )
+            _uiState.update { it.copy(editingUserScript = null) }
+            _effects.tryEmit(BrowserEffect.ShowMessage("Userscript disimpan. Muat ulang halaman untuk menerapkan."))
+        }
+    }
+
+    fun toggleUserScriptEnabled(id: Long, enabled: Boolean) {
+        viewModelScope.launch { repository.setUserScriptEnabled(id, enabled) }
+    }
+
+    fun deleteUserScript(id: Long) {
+        viewModelScope.launch {
+            repository.deleteUserScript(id)
+            _effects.tryEmit(BrowserEffect.ShowMessage("Userscript dihapus."))
+        }
+    }
+
+    fun importUserScriptsJson(rawJson: String) {
+        UserScriptEngine.importFromJson(rawJson)
+            .onSuccess { list ->
+                if (list.isEmpty()) {
+                    _effects.tryEmit(BrowserEffect.ShowMessage("File JSON tidak berisi skrip valid."))
+                } else {
+                    viewModelScope.launch {
+                        repository.importUserScripts(list)
+                        _effects.tryEmit(BrowserEffect.ShowMessage("${list.size} userscript berhasil diimpor."))
+                    }
+                }
+            }
+            .onFailure {
+                _effects.tryEmit(BrowserEffect.ShowMessage("Gagal membaca file JSON userscript."))
+            }
+    }
+
+    fun exportUserScriptsJson(): String = UserScriptEngine.exportToJson(_uiState.value.userScripts)
+
+    fun onConsoleMessage(tabId: String, level: String, message: String, source: String) {
+        val trimmed = message.take(1500)
+        val item = ConsoleLogItem(
+            id = nextConsoleLogId.getAndIncrement(),
+            level = level,
+            message = trimmed,
+            source = source.take(120)
+        )
+        _uiState.update { state ->
+            val current = state.consoleLogsByTab[tabId].orEmpty()
+            val updated = (current + item).takeLast(150)
+            state.copy(consoleLogsByTab = state.consoleLogsByTab + (tabId to updated))
+        }
+    }
+
+    fun clearConsoleLogs(tabId: String) {
+        _uiState.update { state ->
+            state.copy(consoleLogsByTab = state.consoleLogsByTab - tabId)
+        }
+    }
+
+    fun onNetworkRequest(tabId: String, url: String, status: String) {
+        if (url.isBlank() || url.startsWith("data:")) return
+        val uri = runCatching { android.net.Uri.parse(url) }.getOrNull()
+        val host = uri?.host.orEmpty().removePrefix("www.").ifBlank { "lokal" }
+        val path = buildString {
+            append(uri?.encodedPath?.ifBlank { "/" } ?: "/")
+            val q = uri?.encodedQuery
+            if (!q.isNullOrBlank()) append("?").append(q.take(60))
+        }
+        val item = NetworkLogItem(
+            id = nextNetworkLogId.getAndIncrement(),
+            url = url,
+            host = host,
+            path = path,
+            status = status
+        )
+        _uiState.update { state ->
+            val current = state.networkLogsByTab[tabId].orEmpty()
+            val updated = (listOf(item) + current).take(120)
+            state.copy(networkLogsByTab = state.networkLogsByTab + (tabId to updated))
+        }
+    }
+
+    fun clearNetworkLogs(tabId: String) {
+        _uiState.update { state ->
+            state.copy(networkLogsByTab = state.networkLogsByTab - tabId)
+        }
+    }
+
+    fun evaluateDevToolsJs(code: String) {
+        val trimmed = code.trim()
+        if (trimmed.isEmpty()) return
+        val active = _uiState.value.activeTab
+        if (active.isNewTab) {
+            _effects.tryEmit(BrowserEffect.ShowMessage("Buka halaman web atau file lokal terlebih dahulu."))
+            return
+        }
+        onConsoleMessage(active.id, "CMD", "> $trimmed", "DevTools")
+        _effects.tryEmit(BrowserEffect.WebEvaluateJs(active.id, trimmed))
+    }
+
     fun switchAdjacentTab(next: Boolean) {
         val state = _uiState.value
         val active = state.activeTab
@@ -961,14 +1249,43 @@ class BrowserViewModel(
             val obj = JSONObject(rawJson)
             val title = obj.optString("title").trim()
             val byline = obj.optString("byline").trim()
+            val readingMinutes = obj.optInt("readingMinutes", 1).coerceAtLeast(1)
             val blocksJson = obj.optJSONArray("blocks")
             val blocks = mutableListOf<ReaderBlock>()
             if (blocksJson != null) {
                 for (i in 0 until blocksJson.length()) {
                     val b = blocksJson.optJSONObject(i) ?: continue
+                    val type = b.optString("type", "p")
                     val text = b.optString("text").trim()
-                    if (text.isNotEmpty()) {
-                        blocks.add(ReaderBlock(type = b.optString("type", "p"), text = text))
+                    when (type) {
+                        "img" -> {
+                            val imgUrl = b.optString("imageUrl").trim()
+                            if (imgUrl.startsWith("http://") || imgUrl.startsWith("https://")) {
+                                blocks.add(ReaderBlock(type = "img", text = text, imageUrl = imgUrl))
+                            }
+                        }
+                        "table" -> {
+                            val rowsJson = b.optJSONArray("rows")
+                            val rows = mutableListOf<List<String>>()
+                            if (rowsJson != null) {
+                                for (r in 0 until rowsJson.length()) {
+                                    val rowArr = rowsJson.optJSONArray(r) ?: continue
+                                    val row = mutableListOf<String>()
+                                    for (c in 0 until rowArr.length()) {
+                                        row.add(rowArr.optString(c).trim())
+                                    }
+                                    if (row.isNotEmpty()) rows.add(row)
+                                }
+                            }
+                            if (rows.size >= 2) {
+                                blocks.add(ReaderBlock(type = "table", text = "", rows = rows))
+                            }
+                        }
+                        else -> {
+                            if (text.isNotEmpty()) {
+                                blocks.add(ReaderBlock(type = type, text = text))
+                            }
+                        }
                     }
                 }
             }
@@ -983,7 +1300,8 @@ class BrowserViewModel(
                         title = title.ifBlank { it.activeTab.title },
                         byline = byline,
                         host = UrlSafety.extractHost(it.activeTab.url),
-                        blocks = blocks
+                        blocks = blocks,
+                        readingMinutes = readingMinutes
                     )
                 )
             }
@@ -1011,7 +1329,122 @@ class BrowserViewModel(
             _effects.tryEmit(BrowserEffect.ShowMessage("Tautan unduhan tidak aman."))
             return
         }
-        _effects.tryEmit(BrowserEffect.EnqueueDownload(payload))
+        val guessed = runCatching {
+            URLUtil.guessFileName(payload.url, payload.contentDisposition, payload.mimeType)
+        }.getOrDefault("unduhan_perisai")
+        val sanitized = guessed
+            .replace(Regex("[/\\\\:*?\"<>|\\p{Cntrl}]"), "_")
+            .replace("..", "_")
+            .trim()
+            .trimStart('.')
+            .take(120)
+            .ifBlank { "unduhan_perisai" }
+        val host = UrlSafety.extractHost(payload.url)
+
+        if (payload.isIncognito) {
+            val id = nextIncognitoDownloadId--
+            incognitoSessionDownloads.update { list ->
+                listOf(
+                    SessionDownloadItem(
+                        id = id,
+                        systemDownloadId = -1L,
+                        fileName = sanitized,
+                        host = host,
+                        url = payload.url,
+                        mimeType = payload.mimeType,
+                        sizeBytes = payload.contentLength.coerceAtLeast(0L),
+                        status = "DOWNLOADING",
+                        isIncognito = true
+                    )
+                ) + list
+            }
+            _effects.tryEmit(
+                BrowserEffect.StartOkHttpDownload(
+                    id = id,
+                    url = payload.url,
+                    fileName = sanitized,
+                    mimeType = payload.mimeType,
+                    userAgent = payload.userAgent,
+                    isIncognito = true
+                )
+            )
+            _effects.tryEmit(BrowserEffect.ShowMessage("Mengunduh $sanitized"))
+        } else {
+            viewModelScope.launch {
+                val id = repository.recordDownload(
+                    DownloadEntry(
+                        systemDownloadId = -1L,
+                        fileName = sanitized,
+                        url = payload.url,
+                        host = host,
+                        mimeType = payload.mimeType,
+                        sizeBytes = payload.contentLength.coerceAtLeast(0L),
+                        status = "DOWNLOADING"
+                    )
+                )
+                _effects.tryEmit(
+                    BrowserEffect.StartOkHttpDownload(
+                        id = id,
+                        url = payload.url,
+                        fileName = sanitized,
+                        mimeType = payload.mimeType,
+                        userAgent = payload.userAgent,
+                        isIncognito = false
+                    )
+                )
+                _effects.tryEmit(BrowserEffect.ShowMessage("Mengunduh $sanitized"))
+            }
+        }
+    }
+
+    fun onOkHttpDownloadStatus(
+        id: Long,
+        status: String,
+        savedUriString: String?,
+        totalBytes: Long
+    ) {
+        if (!savedUriString.isNullOrBlank()) {
+            downloadSavedUris.update { it + (id to savedUriString) }
+        }
+        if (id < 0L) {
+            incognitoSessionDownloads.update { list ->
+                list.map { item ->
+                    if (item.id == id) {
+                        item.copy(
+                            status = status,
+                            sizeBytes = if (totalBytes > 0L) totalBytes else item.sizeBytes,
+                            savedUriString = savedUriString ?: item.savedUriString
+                        )
+                    } else item
+                }
+            }
+        } else {
+            viewModelScope.launch {
+                repository.updateDownloadStatus(id, status)
+            }
+        }
+    }
+
+    fun pauseDownload(item: SessionDownloadItem) {
+        _effects.tryEmit(BrowserEffect.PauseOkHttpDownload(item.id))
+    }
+
+    fun resumeDownload(item: SessionDownloadItem) {
+        if (!UrlSafety.isSafeWebUrl(item.url)) {
+            _effects.tryEmit(BrowserEffect.ShowMessage("Tautan unduhan tidak aman."))
+            return
+        }
+        onOkHttpDownloadStatus(item.id, "DOWNLOADING", null, item.sizeBytes)
+        _effects.tryEmit(
+            BrowserEffect.StartOkHttpDownload(
+                id = item.id,
+                url = item.url,
+                fileName = item.fileName,
+                mimeType = item.mimeType,
+                userAgent = "",
+                isIncognito = item.isIncognito
+            )
+        )
     }
 
     fun recordEnqueuedDownload(
@@ -1033,6 +1466,7 @@ class BrowserViewModel(
                         fileName = fileName,
                         host = host,
                         url = url,
+                        mimeType = mimeType,
                         sizeBytes = sizeBytes,
                         status = "DOWNLOADING",
                         isIncognito = true
@@ -1068,10 +1502,15 @@ class BrowserViewModel(
     }
 
     fun clearIncognitoDownloads() {
+        incognitoSessionDownloads.value.forEach { item ->
+            _effects.tryEmit(BrowserEffect.CancelOkHttpDownload(item.id))
+        }
         incognitoSessionDownloads.value = emptyList()
     }
 
     fun deleteDownload(item: SessionDownloadItem) {
+        _effects.tryEmit(BrowserEffect.CancelOkHttpDownload(item.id))
+        downloadSavedUris.update { it - item.id }
         if (item.isIncognito) {
             incognitoSessionDownloads.update { list -> list.filterNot { it.id == item.id } }
         } else {
@@ -1080,6 +1519,10 @@ class BrowserViewModel(
     }
 
     fun clearAllDownloads() {
+        _uiState.value.downloads.forEach { item ->
+            _effects.tryEmit(BrowserEffect.CancelOkHttpDownload(item.id))
+        }
+        downloadSavedUris.value = emptyMap()
         incognitoSessionDownloads.value = emptyList()
         viewModelScope.launch {
             repository.clearAllDownloads()
@@ -1088,25 +1531,19 @@ class BrowserViewModel(
     }
 
     fun openDownloadedFile(item: SessionDownloadItem) {
-        if (item.status != "COMPLETED" || item.systemDownloadId < 0L) return
-        _effects.tryEmit(BrowserEffect.OpenDownloadedFile(item.systemDownloadId, ""))
+        if (item.status != "COMPLETED") return
+        val uriStr = item.savedUriString
+        if (!uriStr.isNullOrBlank()) {
+            _effects.tryEmit(BrowserEffect.OpenUriSafely(uriStr, item.mimeType.ifBlank { "*/*" }))
+        } else if (item.systemDownloadId >= 0L) {
+            _effects.tryEmit(BrowserEffect.OpenDownloadedFile(item.systemDownloadId, item.mimeType))
+        } else {
+            _effects.tryEmit(BrowserEffect.OpenSystemDownloads())
+        }
     }
 
     fun retryDownload(item: SessionDownloadItem) {
-        if (!UrlSafety.isSafeWebUrl(item.url)) {
-            _effects.tryEmit(BrowserEffect.ShowMessage("Tautan unduhan tidak aman."))
-            return
-        }
-        onDownloadRequested(
-            DownloadRequestPayload(
-                url = item.url,
-                userAgent = "",
-                contentDisposition = "",
-                mimeType = "",
-                contentLength = 0L,
-                isIncognito = item.isIncognito
-            )
-        )
+        resumeDownload(item)
     }
 
     fun openSystemDownloads() {
@@ -1127,7 +1564,7 @@ class BrowserViewModel(
 
     fun pinActiveSiteToHome(customTitle: String) {
         val active = _uiState.value.activeTab
-        if (active.isNewTab || !UrlSafety.isSafeWebUrl(active.url)) {
+        if (active.isNewTab || active.isLocalFile || !UrlSafety.isSafeWebUrl(active.url)) {
             _effects.tryEmit(BrowserEffect.ShowMessage("Tautan tidak dapat ditambahkan."))
             return
         }

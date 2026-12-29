@@ -75,3 +75,17 @@ data class SitePermissionEntry(
     val updatedAt: Long = System.currentTimeMillis()
 )
 
+@Entity(
+    tableName = "user_scripts",
+    indices = [Index(value = ["enabled"]), Index(value = ["updatedAt"])]
+)
+data class UserScriptEntry(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    val hostPattern: String = "*",
+    val scriptType: String = "JS", // "JS" or "CSS"
+    val code: String,
+    val enabled: Boolean = true,
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis()
+)

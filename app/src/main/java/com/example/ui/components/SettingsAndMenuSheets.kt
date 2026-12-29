@@ -28,6 +28,7 @@ import androidx.compose.material.icons.outlined.BatteryChargingFull
 import androidx.compose.material.icons.outlined.BookmarkAdd
 import androidx.compose.material.icons.outlined.Bookmarks
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -40,12 +41,19 @@ import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
+import androidx.compose.material.icons.outlined.MovieCreation
 import androidx.compose.material.icons.outlined.OpenInNew
+import androidx.compose.material.icons.outlined.Pause
+import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material.icons.outlined.VideoLibrary
+import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material.icons.rounded.BookmarkAdded
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -54,6 +62,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -77,9 +86,11 @@ import com.example.data.local.AccentColor
 import com.example.data.local.BookmarkEntry
 import com.example.data.local.HistoryEntry
 import com.example.data.local.PrivacySettings
+import com.example.data.local.RecordResolution
 import com.example.data.local.SearchEngine
 import com.example.data.local.ThemeMode
 import com.example.data.local.UserAgentPreset
+import com.example.engine.DownloadTaskProgress
 import com.example.ui.BrowserTab
 import com.example.ui.LongPressContext
 import com.example.ui.SessionDownloadItem
@@ -112,6 +123,15 @@ fun OverflowMenuSheet(
     onClearSiteData: () -> Unit,
     onPinToHome: () -> Unit,
     onWipeIncognito: () -> Unit,
+    onOpenLocalHtml: () -> Unit,
+    onOpenLocalFolder: () -> Unit,
+    isRecordingTab: Boolean,
+    isRecorderOpen: Boolean,
+    onToggleRecordTab: () -> Unit,
+    onOpenRecordings: () -> Unit = {},
+    onOpenVideoExportGuide: () -> Unit,
+    onOpenUserScripts: () -> Unit,
+    onOpenDevTools: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
     val extras = LocalPerisaiExtras.current
@@ -138,11 +158,11 @@ fun OverflowMenuSheet(
                 icon = if (isBookmarked) Icons.Rounded.BookmarkAdded else Icons.Outlined.BookmarkAdd,
                 label = if (isBookmarked) "Tersimpan" else "Markah",
                 onClick = onToggleBookmark,
-                enabled = !tab.isNewTab,
+                enabled = !tab.isNewTab && !tab.isLocalFile,
                 active = isBookmarked,
                 modifier = Modifier.weight(1f)
             )
-            MenuTile(Icons.Outlined.Share, "Bagikan", onShare, enabled = !tab.isNewTab, modifier = Modifier.weight(1f))
+            MenuTile(Icons.Outlined.Share, "Bagikan", onShare, enabled = !tab.isNewTab && !tab.isLocalFile, modifier = Modifier.weight(1f))
         }
 
         Row(
@@ -184,7 +204,7 @@ fun OverflowMenuSheet(
                 icon = Icons.Outlined.ContentCopy,
                 label = "Salin",
                 onClick = onCopyUrl,
-                enabled = !tab.isNewTab,
+                enabled = !tab.isNewTab && !tab.isLocalFile,
                 modifier = Modifier.weight(1f)
             )
         }
@@ -193,7 +213,7 @@ fun OverflowMenuSheet(
 
         FluentCard {
             var hasPrior = false
-            if (!tab.isNewTab) {
+            if (!tab.isNewTab && !tab.isLocalFile) {
                 MenuListRow(
                     icon = Icons.Outlined.AddToHomeScreen,
                     title = "Tambah ke Layar Utama",
@@ -218,6 +238,54 @@ fun OverflowMenuSheet(
                 hasPrior = true
             }
             if (hasPrior) HorizontalDivider(color = extras.dividerSubtle)
+            MenuListRow(
+                icon = Icons.Outlined.Code,
+                title = "Buka HTML / JSX / TSX Lokal",
+                onClick = onOpenLocalHtml
+            )
+            HorizontalDivider(color = extras.dividerSubtle)
+            MenuListRow(
+                icon = Icons.Outlined.FolderOpen,
+                title = "Buka Folder Proyek",
+                onClick = onOpenLocalFolder
+            )
+            HorizontalDivider(color = extras.dividerSubtle)
+            MenuListRow(
+                icon = if (isRecordingTab) Icons.Rounded.Stop else Icons.Outlined.Videocam,
+                title = when {
+                    isRecordingTab -> "Hentikan Rekaman Tab"
+                    isRecorderOpen -> "Tutup Kontrol Rekam"
+                    else -> "Rekam Tab"
+                },
+                enabled = isRecordingTab || isRecorderOpen || !tab.isNewTab,
+                tint = if (isRecordingTab) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                onClick = onToggleRecordTab
+            )
+            HorizontalDivider(color = extras.dividerSubtle)
+            MenuListRow(
+                icon = Icons.Outlined.Code,
+                title = "Userscript & CSS",
+                onClick = onOpenUserScripts
+            )
+            HorizontalDivider(color = extras.dividerSubtle)
+            MenuListRow(
+                icon = Icons.Outlined.Terminal,
+                title = "DevTools",
+                onClick = onOpenDevTools
+            )
+            HorizontalDivider(color = extras.dividerSubtle)
+            MenuListRow(
+                icon = Icons.Outlined.VideoLibrary,
+                title = "Rekaman & Ekspor",
+                onClick = onOpenRecordings
+            )
+            HorizontalDivider(color = extras.dividerSubtle)
+            MenuListRow(
+                icon = Icons.Outlined.MovieCreation,
+                title = "Panduan Ekspor MP4",
+                onClick = onOpenVideoExportGuide
+            )
+            HorizontalDivider(color = extras.dividerSubtle)
             SettingSwitchRow(
                 title = "Tetap Aktif",
                 checked = isKeepAliveActive,
@@ -588,6 +656,8 @@ fun SettingsSheet(
     onUserAgentPresetChange: (UserAgentPreset) -> Unit,
     onAdBlockChange: (Boolean) -> Unit,
     onCosmeticChange: (Boolean) -> Unit,
+    onCommunityFiltersChange: (Boolean) -> Unit,
+    onHideCookieBannersChange: (Boolean) -> Unit,
     onHttpsOnlyChange: (Boolean) -> Unit,
     onBlockPopupsChange: (Boolean) -> Unit,
     onBlock3pCookiesChange: (Boolean) -> Unit,
@@ -599,6 +669,9 @@ fun SettingsSheet(
     onToolbarAtTopChange: (Boolean) -> Unit,
     onForceDarkWebChange: (Boolean) -> Unit,
     onBlockSitePermissionsIncognitoChange: (Boolean) -> Unit,
+    onRecordResolutionChange: (RecordResolution) -> Unit,
+    onRecordFpsChange: (Int) -> Unit,
+    onRecordMicAudioChange: (Boolean) -> Unit,
     isKeepAliveActive: Boolean,
     isWakeLockHeld: Boolean,
     onSetKeepAlive: (Boolean) -> Unit,
@@ -719,7 +792,11 @@ fun SettingsSheet(
             FluentCard {
                 SettingSwitchRow("Pemblokir Iklan & Pelacak", settings.adBlockEnabled, onAdBlockChange)
                 HorizontalDivider(color = extras.dividerSubtle)
+                SettingSwitchRow("Filter Komunitas (EasyList)", settings.communityFiltersEnabled, onCommunityFiltersChange)
+                HorizontalDivider(color = extras.dividerSubtle)
                 SettingSwitchRow("Filter Kosmetik", settings.cosmeticFilterEnabled, onCosmeticChange)
+                HorizontalDivider(color = extras.dividerSubtle)
+                SettingSwitchRow("Sembunyikan Banner Cookie", settings.hideCookieBanners, onHideCookieBannersChange)
                 HorizontalDivider(color = extras.dividerSubtle)
                 SettingSwitchRow("Hanya HTTPS", settings.httpsOnlyEnabled, onHttpsOnlyChange)
                 HorizontalDivider(color = extras.dividerSubtle)
@@ -754,6 +831,59 @@ fun SettingsSheet(
                 SettingSwitchRow("Bilah Alamat di Atas", settings.toolbarAtTop, onToolbarAtTopChange)
                 HorizontalDivider(color = extras.dividerSubtle)
                 SettingSwitchRow("Mode Gelap Situs", settings.forceDarkWeb, onForceDarkWebChange)
+            }
+        }
+
+        // Group 5a: Rekam Tab & Ekspor MP4
+        item {
+            SettingSectionLabel("Rekam & Ekspor")
+            FluentCard {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Resolusi Rekam Tab",
+                        style = MaterialTheme.typography.titleSmall
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        RecordResolution.entries.forEach { res ->
+                            FluentOptionChip(
+                                label = res.label,
+                                selected = settings.recordResolution == res,
+                                onClick = { onRecordResolutionChange(res) },
+                                modifier = Modifier.testTag("record_res_${res.id}")
+                            )
+                        }
+                    }
+                    HorizontalDivider(color = extras.dividerSubtle)
+                    Text(
+                        text = "Frame Rate (FPS)",
+                        style = MaterialTheme.typography.titleSmall
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        listOf(15, 24, 30, 60).forEach { fps ->
+                            FluentOptionChip(
+                                label = "$fps fps",
+                                selected = settings.recordFps == fps,
+                                onClick = { onRecordFpsChange(fps) },
+                                modifier = Modifier.testTag("record_fps_$fps")
+                            )
+                        }
+                    }
+                }
+                HorizontalDivider(color = extras.dividerSubtle)
+                SettingSwitchRow(
+                    title = "Rekam Audio Mikrofon",
+                    checked = settings.recordMicAudio,
+                    onCheckedChange = onRecordMicAudioChange
+                )
             }
         }
 
@@ -968,8 +1098,11 @@ fun FindInPageBar(
 @Composable
 fun DownloadsSheet(
     downloads: List<SessionDownloadItem>,
+    progressMap: Map<Long, DownloadTaskProgress> = emptyMap(),
     onOpenFolder: () -> Unit,
     onOpenFile: (SessionDownloadItem) -> Unit,
+    onPause: (SessionDownloadItem) -> Unit = {},
+    onResume: (SessionDownloadItem) -> Unit = {},
     onRetry: (SessionDownloadItem) -> Unit,
     onDelete: (SessionDownloadItem) -> Unit,
     onClearAll: () -> Unit
@@ -1036,74 +1169,159 @@ fun DownloadsSheet(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 items(downloads, key = { "${it.isIncognito}_${it.id}" }) { item ->
-                    val statusLabel = when (item.status) {
+                    val live = progressMap[item.id]
+                    val effectiveStatus = live?.status ?: item.status
+                    val downloadedBytes = live?.downloadedBytes ?: item.downloadedBytes
+                    val totalBytes = if ((live?.totalBytes ?: 0L) > 0L) live!!.totalBytes else item.sizeBytes
+                    val speed = live?.speedBytesPerSec ?: item.speedBytesPerSec
+
+                    val statusLabel = when (effectiveStatus) {
                         "COMPLETED" -> "Selesai"
+                        "PAUSED" -> "Dijeda"
                         "FAILED" -> "Gagal"
                         else -> "Mengunduh"
                     }
-                    val statusColor = when (item.status) {
+                    val statusColor = when (effectiveStatus) {
                         "COMPLETED" -> extras.shieldGreen
+                        "PAUSED" -> MaterialTheme.colorScheme.tertiary
                         "FAILED" -> MaterialTheme.colorScheme.error
                         else -> MaterialTheme.colorScheme.primary
                     }
-                    val canOpen = item.status == "COMPLETED" && item.systemDownloadId >= 0L
+                    val canOpen = effectiveStatus == "COMPLETED" &&
+                        (!item.savedUriString.isNullOrBlank() || item.systemDownloadId >= 0L)
+
                     FluentCard {
-                        Row(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable(enabled = canOpen) { onOpenFile(item) }
                                 .padding(start = 10.dp, end = 2.dp, top = 8.dp, bottom = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(statusColor.copy(alpha = 0.14f)),
-                                contentAlignment = Alignment.Center
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(
-                                    imageVector = if (item.isIncognito) Icons.Rounded.VisibilityOff else Icons.Outlined.Download,
-                                    contentDescription = if (item.isIncognito) "Unduhan Incognito" else "Unduhan",
-                                    tint = statusColor,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                            Spacer(Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = item.fileName,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = "${item.host} • $statusLabel",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = statusColor,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            if (item.status == "FAILED") {
-                                IconButton(
-                                    onClick = { onRetry(item) },
-                                    modifier = Modifier.testTag("retry_download_button")
+                                Box(
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(statusColor.copy(alpha = 0.14f)),
+                                    contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
-                                        Icons.Outlined.Refresh,
-                                        contentDescription = "Ulangi unduhan",
-                                        tint = MaterialTheme.colorScheme.primary,
+                                        imageVector = if (item.isIncognito) Icons.Rounded.VisibilityOff else Icons.Outlined.Download,
+                                        contentDescription = if (item.isIncognito) "Unduhan Incognito" else "Unduhan",
+                                        tint = statusColor,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = item.fileName,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    val detailParts = buildList {
+                                        add(statusLabel)
+                                        if (downloadedBytes > 0L || totalBytes > 0L) {
+                                            val byteText = if (totalBytes > 0L) {
+                                                "${formatReadableSize(downloadedBytes)} / ${formatReadableSize(totalBytes)}"
+                                            } else {
+                                                formatReadableSize(downloadedBytes)
+                                            }
+                                            add(byteText)
+                                        } else {
+                                            add(item.host)
+                                        }
+                                        if (effectiveStatus == "DOWNLOADING" && speed > 0L) {
+                                            add("${formatReadableSize(speed)}/dtk")
+                                        }
+                                    }
+                                    Text(
+                                        text = detailParts.joinToString(" • "),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = statusColor,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                when (effectiveStatus) {
+                                    "DOWNLOADING" -> {
+                                        IconButton(
+                                            onClick = { onPause(item) },
+                                            modifier = Modifier.testTag("pause_download_button")
+                                        ) {
+                                            Icon(
+                                                Icons.Outlined.Pause,
+                                                contentDescription = "Jeda unduhan",
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                    "PAUSED" -> {
+                                        IconButton(
+                                            onClick = { onResume(item) },
+                                            modifier = Modifier.testTag("resume_download_button")
+                                        ) {
+                                            Icon(
+                                                Icons.Outlined.PlayArrow,
+                                                contentDescription = "Lanjutkan unduhan",
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                    "FAILED" -> {
+                                        IconButton(
+                                            onClick = { onRetry(item) },
+                                            modifier = Modifier.testTag("retry_download_button")
+                                        ) {
+                                            Icon(
+                                                Icons.Outlined.Refresh,
+                                                contentDescription = "Ulangi unduhan",
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                                IconButton(
+                                    onClick = { onDelete(item) },
+                                    modifier = Modifier.testTag("delete_download_button")
+                                ) {
+                                    Icon(
+                                        Icons.Outlined.DeleteOutline,
+                                        contentDescription = "Hapus daftar unduhan",
                                         modifier = Modifier.size(18.dp)
                                     )
                                 }
                             }
-                            IconButton(onClick = { onDelete(item) }) {
-                                Icon(
-                                    Icons.Outlined.DeleteOutline,
-                                    contentDescription = "Hapus daftar unduhan",
-                                    modifier = Modifier.size(18.dp)
-                                )
+                            if (effectiveStatus == "DOWNLOADING" || effectiveStatus == "PAUSED") {
+                                if (totalBytes > 0L) {
+                                    val fraction = (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+                                    LinearProgressIndicator(
+                                        progress = { fraction },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(end = 10.dp)
+                                            .height(4.dp)
+                                            .clip(RoundedCornerShape(2.dp)),
+                                        color = statusColor
+                                    )
+                                } else if (effectiveStatus == "DOWNLOADING") {
+                                    LinearProgressIndicator(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(end = 10.dp)
+                                            .height(4.dp)
+                                            .clip(RoundedCornerShape(2.dp)),
+                                        color = statusColor
+                                    )
+                                }
                             }
                         }
                     }
@@ -1186,7 +1404,7 @@ fun LongPressContextSheet(
 }
 
 @Composable
-private fun EmptyStateBlock(
+internal fun EmptyStateBlock(
     icon: ImageVector,
     title: String
 ) {

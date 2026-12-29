@@ -19,10 +19,23 @@ class AdBlockEngine {
 
     private val customBlockedDomains = AtomicReference<Set<String>>(emptySet())
     private val allowlistedSites = AtomicReference<Set<String>>(emptySet())
+    private val communityAdDomains = AtomicReference<Set<String>>(emptySet())
+    private val communityTrackerDomains = AtomicReference<Set<String>>(emptySet())
+    @Volatile
+    private var communityFiltersEnabled: Boolean = true
 
     fun updateCustomRules(blocked: Set<String>, allowlisted: Set<String>) {
         customBlockedDomains.set(blocked.map { normalizeHost(it) }.filter { it.isNotEmpty() }.toSet())
         allowlistedSites.set(allowlisted.map { normalizeHost(it) }.filter { it.isNotEmpty() }.toSet())
+    }
+
+    fun updateCommunityRules(ads: Set<String>, trackers: Set<String>) {
+        communityAdDomains.set(ads)
+        communityTrackerDomains.set(trackers)
+    }
+
+    fun setCommunityFiltersEnabled(enabled: Boolean) {
+        communityFiltersEnabled = enabled
     }
 
     fun isSiteAllowlisted(pageHost: String?): Boolean {
@@ -55,6 +68,16 @@ class AdBlockEngine {
         // Known analytics & behavioral trackers
         if (matchesDomainSet(requestHost, BUILTIN_TRACKER_DOMAINS)) {
             return BlockCategory.TRACKER
+        }
+
+        // Community filter lists (EasyList / EasyPrivacy) cached locally
+        if (communityFiltersEnabled) {
+            if (matchesDomainSet(requestHost, communityAdDomains.get())) {
+                return BlockCategory.AD
+            }
+            if (matchesDomainSet(requestHost, communityTrackerDomains.get())) {
+                return BlockCategory.TRACKER
+            }
         }
 
         // Path-based ad heuristics (strictly conservative to avoid breaking sites)
@@ -123,6 +146,45 @@ class AdBlockEngine {
                     'iframe[src*="googlesyndication.com"]',
                     'iframe[src*="adnxs.com"]'
                 ].join(',') + ' { display: none !important; visibility: hidden !important; height: 0 !important; min-height: 0 !important; }';
+                (document.head || document.documentElement).appendChild(style);
+            })();
+        """
+
+        /**
+         * Static cosmetic filter that hides common cookie/GDPR consent banners & overlays.
+         */
+        const val COOKIE_BANNER_COSMETIC_JS: String = """
+            (function() {
+                if (document.getElementById('perisai-cookie-banner-style')) return;
+                var style = document.createElement('style');
+                style.id = 'perisai-cookie-banner-style';
+                style.textContent = [
+                    '#onetrust-consent-sdk',
+                    '#CybotCookiebotDialog',
+                    '#CybotCookiebotDialogBodyUnderlay',
+                    '.qc-cmp2-container',
+                    '.fc-consent-root',
+                    '.truste_box_overlay',
+                    '.truste_overlay',
+                    '#usercentrics-root',
+                    '.cc-window',
+                    '.cc-banner',
+                    '.osano-cm-window',
+                    '.didomi-popup-container',
+                    '#didomi-host',
+                    '.sp_message_container',
+                    '[id^="sp_message_container"]',
+                    '[id*="cookie-banner"]',
+                    '[class*="cookie-banner"]',
+                    '[id*="cookie-consent"]',
+                    '[class*="cookie-consent"]',
+                    '[id*="cookie-notice"]',
+                    '[class*="cookie-notice"]',
+                    '[id*="gdpr-banner"]',
+                    '[class*="gdpr-banner"]',
+                    '[aria-label*="cookie consent" i]',
+                    '[aria-label*="cookie banner" i]'
+                ].join(',') + ' { display: none !important; visibility: hidden !important; pointer-events: none !important; }';
                 (document.head || document.documentElement).appendChild(style);
             })();
         """

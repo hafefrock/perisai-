@@ -6,7 +6,9 @@ import com.example.data.local.CustomFilterRule
 import com.example.data.local.HistoryEntry
 import com.example.data.local.PrivacySettings
 import com.example.data.local.SitePermissionEntry
+import com.example.data.local.UserScriptEntry
 import com.example.engine.BlockCategory
+import com.example.engine.LocalProjectBundle
 import com.example.engine.PERISAI_NEWTAB_URL
 import java.util.UUID
 
@@ -15,6 +17,25 @@ data class BlockedLogItem(
     val category: BlockCategory,
     val timestamp: Long = System.currentTimeMillis()
 )
+
+data class ConsoleLogItem(
+    val id: Long,
+    val level: String, // "LOG", "INFO", "WARN", "ERR", "RES", "CMD"
+    val message: String,
+    val source: String = "",
+    val timestamp: Long = System.currentTimeMillis()
+)
+
+data class NetworkLogItem(
+    val id: Long,
+    val url: String,
+    val host: String,
+    val path: String,
+    val status: String, // "OK", "BLOKIR", "LOKAL"
+    val timestamp: Long = System.currentTimeMillis()
+)
+
+val TAB_WORKSPACES: List<String> = listOf("Umum", "Harian", "Proyek Dev", "Referensi")
 
 data class BrowserTab(
     val id: String = UUID.randomUUID().toString(),
@@ -29,9 +50,14 @@ data class BrowserTab(
     val adsBlocked: Int = 0,
     val trackersBlocked: Int = 0,
     val recentBlockedHosts: List<BlockedLogItem> = emptyList(),
-    val loadRequestVersion: Long = 0L
+    val loadRequestVersion: Long = 0L,
+    val localHtmlUri: String? = null,
+    val localHtmlTitle: String? = null,
+    val localProjectTreeUri: String? = null,
+    val groupName: String = "Umum"
 ) {
     val isNewTab: Boolean get() = url == PERISAI_NEWTAB_URL
+    val isLocalFile: Boolean get() = localHtmlUri != null || localProjectTreeUri != null
     val totalBlocked: Int get() = adsBlocked + trackersBlocked
 }
 
@@ -43,14 +69,17 @@ enum class ReaderTheme {
 
 data class ReaderBlock(
     val type: String,
-    val text: String
+    val text: String,
+    val rows: List<List<String>> = emptyList(),
+    val imageUrl: String? = null
 )
 
 data class ReaderArticle(
     val title: String,
     val byline: String,
     val host: String,
-    val blocks: List<ReaderBlock>
+    val blocks: List<ReaderBlock>,
+    val readingMinutes: Int = 1
 )
 
 data class DownloadRequestPayload(
@@ -68,9 +97,13 @@ data class SessionDownloadItem(
     val fileName: String,
     val host: String,
     val url: String,
+    val mimeType: String = "",
     val sizeBytes: Long = 0L,
+    val downloadedBytes: Long = 0L,
+    val speedBytesPerSec: Long = 0L,
     val status: String = "DOWNLOADING",
     val isIncognito: Boolean = false,
+    val savedUriString: String? = null,
     val createdAt: Long = System.currentTimeMillis()
 )
 
@@ -100,7 +133,10 @@ enum class ActiveSheet {
     FIND_IN_PAGE,
     ADD_BOOKMARK,
     EDIT_BOOKMARK,
-    PIN_TO_HOME
+    PIN_TO_HOME,
+    USERSCRIPTS,
+    DEVTOOLS,
+    RECORDINGS
 }
 
 data class BrowserUiState(
@@ -121,6 +157,10 @@ data class BrowserUiState(
     val filterRules: List<CustomFilterRule> = emptyList(),
     val downloads: List<SessionDownloadItem> = emptyList(),
     val sitePermissions: List<SitePermissionEntry> = emptyList(),
+    val userScripts: List<UserScriptEntry> = emptyList(),
+    val editingUserScript: UserScriptEntry? = null,
+    val consoleLogsByTab: Map<String, List<ConsoleLogItem>> = emptyMap(),
+    val networkLogsByTab: Map<String, List<NetworkLogItem>> = emptyMap(),
     val stats: AdBlockStats = AdBlockStats(),
     val privacySettings: PrivacySettings = PrivacySettings(),
     val incognitoAdsBlockedSession: Int = 0,
@@ -136,7 +176,7 @@ data class BrowserUiState(
         get() = tabs.filter { it.isIncognito }
 
     val isCurrentBookmarked: Boolean
-        get() = !activeTab.isNewTab && bookmarks.any { it.url == activeTab.url }
+        get() = !activeTab.isNewTab && !activeTab.isLocalFile && bookmarks.any { it.url == activeTab.url }
 }
 
 sealed interface BrowserEffect {
@@ -165,5 +205,23 @@ sealed interface BrowserEffect {
     data class WebClearSiteData(val tabId: String, val url: String) : BrowserEffect
     data class ShareUrl(val url: String, val title: String) : BrowserEffect
     data class CopyToClipboard(val text: String) : BrowserEffect
+    data object OpenLocalHtmlPicker : BrowserEffect
+    data class LoadLocalHtmlContent(val tabId: String, val html: String, val baseUrl: String) : BrowserEffect
+    data class ReloadLocalHtmlUri(val tabId: String, val uriString: String) : BrowserEffect
+    data object OpenLocalFolderPicker : BrowserEffect
+    data class LoadLocalProject(val tabId: String, val bundle: LocalProjectBundle, val entryUrl: String) : BrowserEffect
+    data class ReloadLocalProjectTree(val tabId: String, val treeUriString: String, val currentUrl: String) : BrowserEffect
+    data class WebEvaluateJs(val tabId: String, val script: String) : BrowserEffect
+    data class StartOkHttpDownload(
+        val id: Long,
+        val url: String,
+        val fileName: String,
+        val mimeType: String,
+        val userAgent: String,
+        val isIncognito: Boolean
+    ) : BrowserEffect
+    data class PauseOkHttpDownload(val id: Long) : BrowserEffect
+    data class CancelOkHttpDownload(val id: Long) : BrowserEffect
+    data class OpenUriSafely(val uriString: String, val mimeType: String) : BrowserEffect
 }
 

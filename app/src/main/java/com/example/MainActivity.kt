@@ -21,6 +21,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.provider.OpenableColumns
 import android.provider.Settings
 import android.view.View
 import android.view.ViewGroup
@@ -84,6 +85,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -107,6 +109,15 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.BrowserRepository
 import com.example.data.local.BrowserDatabase
 import com.example.data.local.BrowserPreferences
+import com.example.engine.CommunityFilterManager
+import com.example.engine.FrameByFrameVideoExporter
+import com.example.engine.FrameExportResult
+import com.example.engine.JsxPreviewRunner
+import com.example.engine.LocalProjectServer
+import com.example.engine.OkHttpDownloadManager
+import com.example.engine.TabRecordConfig
+import com.example.engine.TabRecordingResult
+import com.example.engine.TabScreenRecorder
 import com.example.engine.UrlSafety
 import com.example.service.KeepAliveService
 import com.example.ui.ActiveSheet
@@ -117,23 +128,41 @@ import com.example.ui.components.AdBlockShieldSheet
 import com.example.ui.components.AddBookmarkDialog
 import com.example.ui.components.BookmarksSheet
 import com.example.ui.components.BrowserWebViewSurface
+import com.example.ui.components.DevToolsSheet
 import com.example.ui.components.DownloadsSheet
 import com.example.ui.components.FindInPageBar
 import com.example.ui.components.HistorySheet
+import com.example.ui.components.InAppVideoPlayerOverlay
 import com.example.ui.components.LongPressContextSheet
 import com.example.ui.components.OmniboxBottomBar
 import com.example.ui.components.OmniboxEditorOverlay
 import com.example.ui.components.OverflowMenuSheet
+import com.example.ui.components.FloatingRecorderPopup
 import com.example.ui.components.PinToHomeDialog
+import com.example.ui.components.RecordedVideoItem
+import com.example.ui.components.RecorderPillPhase
+import com.example.ui.components.RecordingsSheet
 import com.example.ui.components.RestoreToolbarPill
 import com.example.ui.components.SettingsSheet
 import com.example.ui.components.SitePermissionPromptDialog
 import com.example.ui.components.SitePermissionsSheet
+import com.example.ui.components.PERISAI_EXPORT_DEMO_HTML
+import com.example.ui.components.PERISAI_EXPORT_JS_SNIPPET
 import com.example.ui.components.TabsSwitcherSheet
+import com.example.ui.components.UserScriptsSheet
+import com.example.ui.components.VideoExportGuideDialog
 import com.example.ui.components.WebViewPool
+import com.example.ui.components.deletePerisaiRecording
+import com.example.ui.components.loadPerisaiRecordings
+import com.example.ui.components.sharePerisaiRecording
 import com.example.ui.screens.ReaderModeOverlay
 import com.example.ui.screens.StartPage
 import com.example.ui.theme.PerisaiTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
 
@@ -147,6 +176,7 @@ class MainActivity : ComponentActivity() {
             statsDao = db.adBlockStatsDao(),
             downloadDao = db.downloadDao(),
             sitePermissionDao = db.sitePermissionDao(),
+            userScriptDao = db.userScriptDao(),
             preferences = prefs
         )
         BrowserViewModel.Factory(repo)
@@ -236,6 +266,7 @@ private fun PerisaiBrowserApp(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val snackbarHostState = remember { SnackbarHostState() }
+    val coroutineScope = rememberCoroutineScope()
     val activity = remember(context) { context.findActivity() }
     var isToolbarCollapsed by remember { mutableStateOf(false) }
     var pullProgress by remember { mutableFloatStateOf(0f) }
@@ -248,6 +279,84 @@ private fun PerisaiBrowserApp(
     var pendingKeepAliveAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     val isKeepAliveActive by KeepAliveService.isRunning.collectAsStateWithLifecycle()
     val isWakeLockHeld by KeepAliveService.isWakeLockHeld.collectAsStateWithLifecycle()
+    val tabRecorder = remember(context) { TabScreenRecorder(context.applicationContext) }
+    val recordingState by tabRecorder.state.collectAsStateWithLifecycle()
+    val okHttpDownloads = remember(context) {
+        OkHttpDownloadManager(context.applicationContext) { id, status, savedUri, totalBytes ->
+            viewModel.onOkHttpDownloadStatus(id, status, savedUri?.toString(), totalBytes)
+        }
+    }
+    val downloadProgressMap by okHttpDownloads.progress.collectAsStateWithLifecycle()
+    DisposableEffect(okHttpDownloads) {
+        onDispose { okHttpDownloads.release() }
+    }
+    var recordingsList by remember { mutableStateOf<List<RecordedVideoItem>>(emptyList()) }
+    var activePlayingVideo by remember { mutableStateOf<RecordedVideoItem?>(null) }
+    val communityFilterManager = remember(context) { CommunityFilterManager(context.applicationContext) }
+    val communityFilterStatus by communityFilterManager.status.collectAsStateWithLifecycle()
+    LaunchedEffect(communityFilterManager) {
+        val (cachedAds, cachedTrackers) = communityFilterManager.loadCachedRules()
+        viewModel.adBlockEngine.updateCommunityRules(cachedAds, cachedTrackers)
+        if (viewModel.uiState.value.privacySettings.communityFiltersEnabled &&
+            communityFilterManager.isStale()
+        ) {
+            communityFilterManager.refreshFromNetwork().onSuccess { (ads, trackers) ->
+                viewModel.adBlockEngine.updateCommunityRules(ads, trackers)
+            }
+        }
+    }
+    var showRecorderOverlay by remember { mutableStateOf(false) }
+    var recorderCountdown by remember { mutableStateOf<Int?>(null) }
+    var countdownJob by remember { mutableStateOf<Job?>(null) }
+    var showVideoExportGuide by remember { mutableStateOf(false) }
+    var pendingExportEventTarget by remember { mutableStateOf<((String?, Boolean, String, Int, String?) -> Unit)?>(null) }
+    val frameExporter = remember(context) {
+        FrameByFrameVideoExporter(context.applicationContext) { result ->
+            coroutineScope.launch {
+                when (result) {
+                    is FrameExportResult.Success -> {
+                        pendingExportEventTarget?.invoke(result.tabId, true, result.fileName, result.framesWritten, null)
+                        val audioTag = if (result.hasAudio) " + audio" else ""
+                        val msg = if (result.savedInGallery) {
+                            "Ekspor selesai: ${result.framesWritten} frame$audioTag disimpan ke Galeri"
+                        } else {
+                            "Ekspor selesai: ${result.fileName} (${result.framesWritten} frame$audioTag)"
+                        }
+                        val canPlay = result.savedInGallery && result.uri != null
+                        val action = snackbarHostState.showSnackbar(
+                            message = msg,
+                            actionLabel = if (canPlay) "Putar" else null,
+                            duration = SnackbarDuration.Long
+                        )
+                        if (action == SnackbarResult.ActionPerformed && result.uri != null) {
+                            isExternalIntentActive = true
+                            val opened = runCatching {
+                                context.startActivity(
+                                    Intent(Intent.ACTION_VIEW).apply {
+                                        setDataAndType(result.uri, "video/mp4")
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    }
+                                )
+                            }.isSuccess
+                            if (!opened) {
+                                isExternalIntentActive = false
+                                snackbarHostState.showSnackbar("Tidak ada pemutar video tersedia.")
+                            }
+                        }
+                    }
+                    is FrameExportResult.Cancelled -> {
+                        pendingExportEventTarget?.invoke(result.tabId, false, result.fileName, 0, "cancelled")
+                        snackbarHostState.showSnackbar("Ekspor video dibatalkan.")
+                    }
+                    is FrameExportResult.Failure -> {
+                        pendingExportEventTarget?.invoke(result.tabId, false, "", 0, result.message)
+                        snackbarHostState.showSnackbar(result.message)
+                    }
+                }
+            }
+        }
+    }
+    val exportState by frameExporter.state.collectAsStateWithLifecycle()
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -320,6 +429,161 @@ private fun PerisaiBrowserApp(
         pendingFileCallback = null
         val uris = WebChromeClient.FileChooserParams.parseResult(result.resultCode, result.data)
         callback?.onReceiveValue(uris)
+    }
+
+    val localHtmlPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        isExternalIntentActive = false
+        if (uri == null) return@rememberLauncherForActivityResult
+        coroutineScope.launch {
+            val loaded = readLocalHtmlSafely(context, uri)
+            if (loaded != null) {
+                val (fileName, content) = loaded
+                if (!JsxPreviewRunner.isSupportedLocalFile(fileName)) {
+                    snackbarHostState.showSnackbar("Pilih file .html, .htm, .jsx, atau .tsx.")
+                    return@launch
+                }
+                val finalHtml = if (JsxPreviewRunner.isJsxOrTsxFile(fileName)) {
+                    JsxPreviewRunner.buildPreviewHtml(fileName, content)
+                } else {
+                    content
+                }
+                viewModel.onLocalHtmlLoaded(
+                    targetTabId = null,
+                    uriString = uri.toString(),
+                    fileName = fileName,
+                    html = finalHtml
+                )
+            } else {
+                snackbarHostState.showSnackbar("Gagal membaca file lokal.")
+            }
+        }
+    }
+
+    val saveDemoHtmlLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/html")
+    ) { uri ->
+        isExternalIntentActive = false
+        if (uri == null) return@rememberLauncherForActivityResult
+        coroutineScope.launch {
+            val saved = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(PERISAI_EXPORT_DEMO_HTML.toByteArray(Charsets.UTF_8))
+                    } != null
+                }.getOrDefault(false)
+            }
+            snackbarHostState.showSnackbar(
+                if (saved) "File demo disimpan: perisai_export_demo.html" else "Gagal menyimpan file demo."
+            )
+        }
+    }
+
+    val localFolderPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        isExternalIntentActive = false
+        if (treeUri == null) return@rememberLauncherForActivityResult
+        runCatching {
+            context.contentResolver.takePersistableUriPermission(
+                treeUri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION
+            )
+        }
+        coroutineScope.launch {
+            val bundle = LocalProjectServer.scanFolder(context, treeUri)
+            if (bundle != null) {
+                viewModel.onLocalProjectLoaded(
+                    targetTabId = null,
+                    bundle = bundle,
+                    targetUrl = null
+                )
+            } else {
+                snackbarHostState.showSnackbar("File index.html / .jsx / .tsx tidak ditemukan di folder ini.")
+            }
+        }
+    }
+
+    val importUserScriptsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        isExternalIntentActive = false
+        if (uri == null) return@rememberLauncherForActivityResult
+        coroutineScope.launch {
+            val loaded = readLocalHtmlSafely(context, uri)
+            if (loaded != null) {
+                viewModel.importUserScriptsJson(loaded.second)
+            } else {
+                snackbarHostState.showSnackbar("Gagal membaca file JSON userscript.")
+            }
+        }
+    }
+
+    val exportUserScriptsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        isExternalIntentActive = false
+        if (uri == null) return@rememberLauncherForActivityResult
+        coroutineScope.launch {
+            val json = viewModel.exportUserScriptsJson()
+            val saved = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(json.toByteArray(Charsets.UTF_8))
+                    } != null
+                }.getOrDefault(false)
+            }
+            snackbarHostState.showSnackbar(
+                if (saved) "Userscript diekspor ke JSON." else "Gagal mengekspor userscript."
+            )
+        }
+    }
+
+    val pickExportAudioLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        isExternalIntentActive = false
+        if (uri == null) return@rememberLauncherForActivityResult
+        coroutineScope.launch {
+            val displayName = withContext(Dispatchers.IO) {
+                var name = "audio.m4a"
+                context.contentResolver.query(
+                    uri,
+                    arrayOf(OpenableColumns.DISPLAY_NAME),
+                    null,
+                    null,
+                    null
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (idx >= 0) {
+                            cursor.getString(idx)?.takeIf { it.isNotBlank() }?.let { name = it }
+                        }
+                    }
+                }
+                name
+            }
+            val (ok, err) = frameExporter.setAudioTrack(uri, displayName)
+            snackbarHostState.showSnackbar(
+                if (ok) "Audio dipilih: $displayName" else (err ?: "File audio tidak valid.")
+            )
+        }
+    }
+
+    var pendingStartRecordingAction by remember { mutableStateOf<((Boolean) -> Unit)?>(null) }
+    val recordAudioPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        isExternalIntentActive = false
+        val action = pendingStartRecordingAction
+        pendingStartRecordingAction = null
+        if (!granted) {
+            coroutineScope.launch {
+                snackbarHostState.showSnackbar("Izin mikrofon ditolak. Merekam video tanpa suara.")
+            }
+        }
+        action?.invoke(granted)
     }
 
     fun exitFullscreenVideo() {
@@ -459,7 +723,7 @@ private fun PerisaiBrowserApp(
                     )
                 )
             },
-            onGeolocationPrompt = { origin, callback, isIncognito ->
+                    onGeolocationPrompt = { origin, callback, isIncognito ->
                 val host = UrlSafety.extractHost(origin)
                 handleIncomingSitePermission(
                     PendingWebPermission(
@@ -470,8 +734,27 @@ private fun PerisaiBrowserApp(
                         geoCallback = callback
                     )
                 )
-            }
+            },
+            onConsoleMessage = { tabId, level, message, source ->
+                viewModel.onConsoleMessage(tabId, level, message, source)
+            },
+            onNetworkRequest = { tabId, url, status ->
+                viewModel.onNetworkRequest(tabId, url, status)
+            },
+            frameExporter = frameExporter
         )
+    }
+
+    LaunchedEffect(state.userScripts) {
+        webViewPool.updateUserScripts(state.userScripts)
+    }
+
+    LaunchedEffect(webViewPool) {
+        pendingExportEventTarget = { tabId, ok, fileName, frames, err ->
+            if (tabId != null) {
+                webViewPool.dispatchVideoExportEvent(tabId, ok, fileName, frames, err)
+            }
+        }
     }
 
     // Listen for Android DownloadManager completion to update download status
@@ -505,11 +788,157 @@ private fun PerisaiBrowserApp(
         }
     }
 
+    fun cancelRecorderCountdown() {
+        countdownJob?.cancel()
+        countdownJob = null
+        recorderCountdown = null
+    }
+
+    fun startTabRecordingNow(includeMicAudio: Boolean) {
+        val current = viewModel.uiState.value
+        val tab = current.activeTab
+        if (tab.isNewTab) {
+            coroutineScope.launch {
+                snackbarHostState.showSnackbar("Buka halaman web dulu untuk merekam.")
+            }
+            return
+        }
+        if (tab.isIncognito && current.privacySettings.blockScreenshotsInIncognito) {
+            coroutineScope.launch {
+                snackbarHostState.showSnackbar("Matikan 'Kunci Screenshot Incognito' di Pengaturan untuk merekam tab ini.")
+            }
+            return
+        }
+        val win = activity?.window
+        val wv = webViewPool.getWebView(tab.id)
+        if (win == null || wv == null) {
+            coroutineScope.launch {
+                snackbarHostState.showSnackbar("Tampilan tab belum siap direkam.")
+            }
+            return
+        }
+        val res = current.privacySettings.recordResolution
+        val config = TabRecordConfig(
+            shortCap = res.shortCap,
+            longCap = res.longCap,
+            fps = current.privacySettings.recordFps,
+            recordMicAudio = includeMicAudio
+        )
+        tabRecorder.start(tabId = tab.id, window = win, webView = wv, config = config) { result ->
+            coroutineScope.launch {
+                when (result) {
+                    is TabRecordingResult.Success -> {
+                        val audioTag = if (result.hasAudio) " + audio" else ""
+                        val msg = if (result.savedInGallery) {
+                            "Rekaman disimpan ke Galeri (${result.durationSeconds} dtk$audioTag)"
+                        } else {
+                            "Rekaman disimpan: ${result.fileName}$audioTag"
+                        }
+                        val canPlay = result.savedInGallery && result.uri != null
+                        val action = snackbarHostState.showSnackbar(
+                            message = msg,
+                            actionLabel = if (canPlay) "Putar" else null,
+                            duration = SnackbarDuration.Long
+                        )
+                        if (action == SnackbarResult.ActionPerformed && result.uri != null) {
+                            isExternalIntentActive = true
+                            val opened = runCatching {
+                                context.startActivity(
+                                    Intent(Intent.ACTION_VIEW).apply {
+                                        setDataAndType(result.uri, "video/mp4")
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    }
+                                )
+                            }.isSuccess
+                            if (!opened) {
+                                isExternalIntentActive = false
+                                snackbarHostState.showSnackbar("Tidak ada pemutar video tersedia.")
+                            }
+                        }
+                    }
+                    is TabRecordingResult.Failure -> {
+                        snackbarHostState.showSnackbar(result.message)
+                    }
+                }
+            }
+        }
+    }
+
+    fun startRecordingWithCountdown() {
+        if (recordingState.isRecording || countdownJob != null) return
+        val current = viewModel.uiState.value
+        val tab = current.activeTab
+        if (tab.isNewTab) {
+            coroutineScope.launch {
+                snackbarHostState.showSnackbar("Buka halaman web dulu untuk merekam.")
+            }
+            return
+        }
+        if (tab.isIncognito && current.privacySettings.blockScreenshotsInIncognito) {
+            coroutineScope.launch {
+                snackbarHostState.showSnackbar("Matikan 'Kunci Screenshot Incognito' di Pengaturan untuk merekam tab ini.")
+            }
+            return
+        }
+        val launchCountdown: (Boolean) -> Unit = { useMic ->
+            countdownJob = coroutineScope.launch {
+                for (sec in 3 downTo 1) {
+                    recorderCountdown = sec
+                    delay(1000L)
+                }
+                recorderCountdown = null
+                countdownJob = null
+                startTabRecordingNow(includeMicAudio = useMic)
+            }
+        }
+        if (current.privacySettings.recordMicAudio) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+            if (granted) {
+                launchCountdown(true)
+            } else {
+                pendingStartRecordingAction = launchCountdown
+                isExternalIntentActive = true
+                recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            }
+        } else {
+            launchCountdown(false)
+        }
+    }
+
+    fun toggleRecorderOverlayFromMenu() {
+        viewModel.closeSheet()
+        when {
+            recordingState.isRecording -> tabRecorder.stop()
+            showRecorderOverlay -> {
+                cancelRecorderCountdown()
+                showRecorderOverlay = false
+            }
+            activeTab.isNewTab -> {
+                coroutineScope.launch {
+                    snackbarHostState.showSnackbar("Buka halaman web dulu untuk merekam.")
+                }
+            }
+            else -> showRecorderOverlay = true
+        }
+    }
+
+    LaunchedEffect(state.tabs, recordingState.recordingTabId) {
+        val recTabId = recordingState.recordingTabId
+        if (recTabId != null && state.tabs.none { it.id == recTabId }) {
+            tabRecorder.stop()
+        }
+    }
+
     // Auto-wipe Incognito (and optional full exit wipe) when app leaves foreground
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_STOP -> {
+                    cancelRecorderCountdown()
+                    tabRecorder.stop()
                     viewModel.onAppBackgrounded(
                         skipFullWipe = isExternalIntentActive,
                         keepAliveActive = KeepAliveService.isRunning.value
@@ -524,6 +953,9 @@ private fun PerisaiBrowserApp(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
+            cancelRecorderCountdown()
+            tabRecorder.release()
+            frameExporter.release()
             pendingFileCallback?.onReceiveValue(null)
             pendingFileCallback = null
             activePermissionPrompt?.let(::denyPendingPermission)
@@ -564,19 +996,42 @@ private fun PerisaiBrowserApp(
                 is BrowserEffect.WebExtractReader -> webViewPool.extractReader(effect.tabId)
                 is BrowserEffect.WebApplyForceDark -> webViewPool.applyForceDark(effect.enabled)
                 is BrowserEffect.EnqueueDownload -> {
-                    val req = effect.request
-                    val safeName = enqueueSecureDownload(context, req)
-                    if (safeName != null) {
-                        viewModel.recordEnqueuedDownload(
-                            systemDownloadId = safeName.first,
-                            fileName = safeName.second,
-                            url = req.url,
-                            mimeType = req.mimeType,
-                            sizeBytes = req.contentLength,
-                            isIncognito = req.isIncognito
-                        )
+                    viewModel.onDownloadRequested(effect.request)
+                }
+                is BrowserEffect.StartOkHttpDownload -> {
+                    okHttpDownloads.startOrResume(
+                        id = effect.id,
+                        url = effect.url,
+                        fileName = effect.fileName,
+                        mimeType = effect.mimeType,
+                        userAgent = effect.userAgent,
+                        isIncognito = effect.isIncognito
+                    )
+                }
+                is BrowserEffect.PauseOkHttpDownload -> {
+                    okHttpDownloads.pause(effect.id)
+                }
+                is BrowserEffect.CancelOkHttpDownload -> {
+                    okHttpDownloads.cancelAndClean(effect.id)
+                }
+                is BrowserEffect.OpenUriSafely -> {
+                    val uri = runCatching { Uri.parse(effect.uriString) }.getOrNull()
+                    if (uri != null) {
+                        isExternalIntentActive = true
+                        val opened = runCatching {
+                            context.startActivity(
+                                Intent(Intent.ACTION_VIEW).apply {
+                                    setDataAndType(uri, effect.mimeType.ifBlank { "*/*" })
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                            )
+                        }.isSuccess
+                        if (!opened) {
+                            isExternalIntentActive = false
+                            snackbarHostState.showSnackbar("Tidak ada aplikasi untuk membuka file ini.")
+                        }
                     } else {
-                        snackbarHostState.showSnackbar("Gagal memulai unduhan.")
+                        snackbarHostState.showSnackbar("File tidak ditemukan.")
                     }
                 }
                 is BrowserEffect.OpenDownloadedFile -> {
@@ -655,6 +1110,72 @@ private fun PerisaiBrowserApp(
                     shareLink(context, effect.url, effect.title)
                 }
                 is BrowserEffect.CopyToClipboard -> copyLink(context, effect.text)
+                is BrowserEffect.OpenLocalHtmlPicker -> {
+                    isExternalIntentActive = true
+                    val launched = runCatching {
+                        localHtmlPickerLauncher.launch(arrayOf("*/*"))
+                    }.isSuccess
+                    if (!launched) {
+                        isExternalIntentActive = false
+                        snackbarHostState.showSnackbar("Pemilih file tidak tersedia.")
+                    }
+                }
+                is BrowserEffect.LoadLocalHtmlContent -> {
+                    webViewPool.loadLocalHtml(effect.tabId, effect.html, effect.baseUrl)
+                }
+                is BrowserEffect.ReloadLocalHtmlUri -> {
+                    val uri = runCatching { Uri.parse(effect.uriString) }.getOrNull()
+                    if (uri != null) {
+                        val loaded = readLocalHtmlSafely(context, uri)
+                        if (loaded != null) {
+                            val (fileName, content) = loaded
+                            val finalHtml = if (JsxPreviewRunner.isJsxOrTsxFile(fileName)) {
+                                JsxPreviewRunner.buildPreviewHtml(fileName, content)
+                            } else {
+                                content
+                            }
+                            viewModel.onLocalHtmlLoaded(
+                                targetTabId = effect.tabId,
+                                uriString = effect.uriString,
+                                fileName = fileName,
+                                html = finalHtml
+                            )
+                        } else {
+                            snackbarHostState.showSnackbar("File lokal tidak bisa dimuat ulang. Pilih ulang dari menu.")
+                        }
+                    }
+                }
+                is BrowserEffect.OpenLocalFolderPicker -> {
+                    isExternalIntentActive = true
+                    val launched = runCatching {
+                        localFolderPickerLauncher.launch(null)
+                    }.isSuccess
+                    if (!launched) {
+                        isExternalIntentActive = false
+                        snackbarHostState.showSnackbar("Pemilih folder tidak tersedia.")
+                    }
+                }
+                is BrowserEffect.LoadLocalProject -> {
+                    webViewPool.loadLocalProject(effect.tabId, effect.bundle, effect.entryUrl)
+                }
+                is BrowserEffect.ReloadLocalProjectTree -> {
+                    val treeUri = runCatching { Uri.parse(effect.treeUriString) }.getOrNull()
+                    if (treeUri != null) {
+                        val bundle = LocalProjectServer.scanFolder(context, treeUri)
+                        if (bundle != null) {
+                            viewModel.onLocalProjectLoaded(
+                                targetTabId = effect.tabId,
+                                bundle = bundle,
+                                targetUrl = effect.currentUrl
+                            )
+                        } else {
+                            snackbarHostState.showSnackbar("Folder proyek tidak bisa dimuat ulang. Pilih ulang dari menu.")
+                        }
+                    }
+                }
+                is BrowserEffect.WebEvaluateJs -> {
+                    webViewPool.evaluateJs(effect.tabId, effect.script)
+                }
             }
         }
     }
@@ -832,6 +1353,72 @@ private fun PerisaiBrowserApp(
                         }
                     }
 
+                    // Compact progress pill while a local project exports video frame-by-frame to MP4
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = exportState.isExporting,
+                        enter = fadeIn(),
+                        exit = fadeOut(),
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 12.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(24.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            shadowElevation = 4.dp,
+                            modifier = Modifier.testTag("frame_export_progress_pill")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(start = 14.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                CircularProgressIndicator(
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "Ekspor MP4 • ${exportState.framesAdded} frame",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                TextButton(
+                                    onClick = { frameExporter.cancel() },
+                                    modifier = Modifier.testTag("frame_export_cancel_button")
+                                ) {
+                                    Text("Batal")
+                                }
+                            }
+                        }
+                    }
+
+                    // Separate-window floating tab recording pill (excluded from PixelCopy MP4 capture)
+                    val pillPhase = when {
+                        recordingState.isRecording && recordingState.isPaused -> RecorderPillPhase.PAUSED
+                        recordingState.isRecording -> RecorderPillPhase.RECORDING
+                        recorderCountdown != null -> RecorderPillPhase.COUNTDOWN
+                        else -> RecorderPillPhase.READY
+                    }
+                    FloatingRecorderPopup(
+                        visible = (showRecorderOverlay || recordingState.isRecording) &&
+                            state.activeSheet == ActiveSheet.NONE &&
+                            !state.isOmniboxEditing,
+                        phase = pillPhase,
+                        countdownSeconds = recorderCountdown ?: 0,
+                        elapsedSeconds = recordingState.elapsedSeconds,
+                        isIncognito = activeTab.isIncognito,
+                        themeMode = state.privacySettings.themeMode,
+                        accentColor = state.privacySettings.accentColor,
+                        onStart = ::startRecordingWithCountdown,
+                        onCancelCountdown = ::cancelRecorderCountdown,
+                        onTogglePause = tabRecorder::togglePause,
+                        onStop = tabRecorder::stop,
+                        onClose = {
+                            cancelRecorderCountdown()
+                            showRecorderOverlay = false
+                        }
+                    )
+
                     // Discreet floating pill when toolbar auto-hides during reading
                     androidx.compose.animation.AnimatedVisibility(
                         visible = !state.isOmniboxEditing && !activeTab.isNewTab && !showToolbar,
@@ -940,6 +1527,19 @@ private fun PerisaiBrowserApp(
                     )
                 }
             }
+
+            // Full-screen built-in player for Perisai recordings & MP4 exports
+            val playingVideo = activePlayingVideo
+            if (playingVideo != null) {
+                InAppVideoPlayerOverlay(
+                    video = playingVideo,
+                    onShare = {
+                        isExternalIntentActive = true
+                        sharePerisaiRecording(context, playingVideo)
+                    },
+                    onClose = { activePlayingVideo = null }
+                )
+            }
         }
     }
 
@@ -971,6 +1571,45 @@ private fun PerisaiBrowserApp(
             initialTitle = activeTab.title.ifBlank { UrlSafety.extractHost(activeTab.url) },
             onDismiss = viewModel::closeSheet,
             onConfirm = viewModel::pinActiveSiteToHome
+        )
+    }
+
+    if (showVideoExportGuide) {
+        VideoExportGuideDialog(
+            selectedAudioName = exportState.selectedAudioName,
+            onPickAudioTrack = {
+                isExternalIntentActive = true
+                val launched = runCatching {
+                    pickExportAudioLauncher.launch(arrayOf("audio/*"))
+                }.isSuccess
+                if (!launched) {
+                    isExternalIntentActive = false
+                    coroutineScope.launch {
+                        snackbarHostState.showSnackbar("Pemilih audio tidak tersedia.")
+                    }
+                }
+            },
+            onClearAudioTrack = { frameExporter.clearAudioTrack() },
+            onCopySnippet = {
+                copyLink(context, PERISAI_EXPORT_JS_SNIPPET)
+                coroutineScope.launch {
+                    snackbarHostState.showSnackbar("Kode ekspor MP4 disalin.")
+                }
+            },
+            onSaveDemoHtml = {
+                showVideoExportGuide = false
+                isExternalIntentActive = true
+                val launched = runCatching {
+                    saveDemoHtmlLauncher.launch("perisai_export_demo.html")
+                }.isSuccess
+                if (!launched) {
+                    isExternalIntentActive = false
+                    coroutineScope.launch {
+                        snackbarHostState.showSnackbar("Pemilih lokasi simpan tidak tersedia.")
+                    }
+                }
+            },
+            onDismiss = { showVideoExportGuide = false }
         )
     }
 
@@ -1008,7 +1647,10 @@ private fun PerisaiBrowserApp(
         ActiveSheet.LONG_PRESS,
         ActiveSheet.SITE_PERMISSIONS,
         ActiveSheet.MENU,
-        ActiveSheet.SETTINGS
+        ActiveSheet.SETTINGS,
+        ActiveSheet.USERSCRIPTS,
+        ActiveSheet.DEVTOOLS,
+        ActiveSheet.RECORDINGS
     )
 
     if (showModalSheet) {
@@ -1027,6 +1669,10 @@ private fun PerisaiBrowserApp(
                     onSelectTab = viewModel::selectTab,
                     onCloseTab = viewModel::closeTab,
                     onNewNormalTab = { viewModel.createNewTab(isIncognito = false) },
+                    onNewNormalTabInGroup = { groupName ->
+                        viewModel.createNewTab(isIncognito = false, groupName = groupName)
+                    },
+                    onSetTabGroup = viewModel::setTabGroup,
                     onNewIncognitoTab = { viewModel.createNewTab(isIncognito = true) },
                     onCloseAllNormal = viewModel::closeAllNormalTabs,
                     onWipeAllIncognito = { viewModel.wipeAllIncognitoTabs() }
@@ -1041,8 +1687,29 @@ private fun PerisaiBrowserApp(
                     totalAdsAllTime = state.stats.totalAdsBlocked,
                     totalTrackersAllTime = state.stats.totalTrackersBlocked,
                     customRules = state.filterRules,
+                    communityFilterStatus = communityFilterStatus,
+                    communityFiltersEnabled = state.privacySettings.communityFiltersEnabled,
+                    hideCookieBanners = state.privacySettings.hideCookieBanners,
                     onToggleGlobalAdBlock = viewModel::setAdBlockEnabled,
                     onToggleSiteAllowlist = viewModel::toggleCurrentSiteAllowlist,
+                    onToggleCommunityFilters = viewModel::setCommunityFiltersEnabled,
+                    onToggleHideCookieBanners = viewModel::setHideCookieBanners,
+                    onRefreshCommunityFilters = {
+                        coroutineScope.launch {
+                            communityFilterManager.refreshFromNetwork()
+                                .onSuccess { (ads, trackers) ->
+                                    viewModel.adBlockEngine.updateCommunityRules(ads, trackers)
+                                    snackbarHostState.showSnackbar(
+                                        "Filter diperbarui: ${ads.size + trackers.size} domain aktif."
+                                    )
+                                }
+                                .onFailure { err ->
+                                    snackbarHostState.showSnackbar(
+                                        "Gagal memperbarui filter: ${err.localizedMessage ?: "cek koneksi internet"}"
+                                    )
+                                }
+                        }
+                    },
                     onAddRule = viewModel::addCustomFilterRule,
                     onDeleteRule = viewModel::deleteFilterRule
                 )
@@ -1064,8 +1731,11 @@ private fun PerisaiBrowserApp(
 
                 ActiveSheet.DOWNLOADS -> DownloadsSheet(
                     downloads = state.downloads,
+                    progressMap = downloadProgressMap,
                     onOpenFolder = viewModel::openSystemDownloads,
                     onOpenFile = viewModel::openDownloadedFile,
+                    onPause = viewModel::pauseDownload,
+                    onResume = viewModel::resumeDownload,
                     onRetry = viewModel::retryDownload,
                     onDelete = viewModel::deleteDownload,
                     onClearAll = viewModel::clearAllDownloads
@@ -1105,7 +1775,95 @@ private fun PerisaiBrowserApp(
                     onClearSiteData = viewModel::clearActiveSiteData,
                     onPinToHome = { viewModel.openSheet(ActiveSheet.PIN_TO_HOME) },
                     onWipeIncognito = { viewModel.wipeAllIncognitoTabs() },
+                    onOpenLocalHtml = viewModel::openLocalHtmlPicker,
+                    onOpenLocalFolder = viewModel::openLocalFolderPicker,
+                    isRecordingTab = recordingState.isRecording,
+                    isRecorderOpen = showRecorderOverlay,
+                    onToggleRecordTab = ::toggleRecorderOverlayFromMenu,
+                    onOpenRecordings = {
+                        coroutineScope.launch {
+                            recordingsList = loadPerisaiRecordings(context)
+                        }
+                        viewModel.openSheet(ActiveSheet.RECORDINGS)
+                    },
+                    onOpenVideoExportGuide = {
+                        viewModel.closeSheet()
+                        showVideoExportGuide = true
+                    },
+                    onOpenUserScripts = { viewModel.openSheet(ActiveSheet.USERSCRIPTS) },
+                    onOpenDevTools = { viewModel.openSheet(ActiveSheet.DEVTOOLS) },
                     onOpenSettings = { viewModel.openSheet(ActiveSheet.SETTINGS) }
+                )
+
+                ActiveSheet.USERSCRIPTS -> UserScriptsSheet(
+                    scripts = state.userScripts,
+                    currentUrl = activeTab.url,
+                    onToggleEnabled = viewModel::toggleUserScriptEnabled,
+                    onSave = viewModel::saveUserScript,
+                    onDelete = viewModel::deleteUserScript,
+                    onImportJson = {
+                        isExternalIntentActive = true
+                        val launched = runCatching {
+                            importUserScriptsLauncher.launch(arrayOf("application/json", "text/plain"))
+                        }.isSuccess
+                        if (!launched) {
+                            isExternalIntentActive = false
+                            coroutineScope.launch {
+                                snackbarHostState.showSnackbar("Pemilih file tidak tersedia.")
+                            }
+                        }
+                    },
+                    onExportJson = {
+                        isExternalIntentActive = true
+                        val launched = runCatching {
+                            exportUserScriptsLauncher.launch("perisai_userscripts.json")
+                        }.isSuccess
+                        if (!launched) {
+                            isExternalIntentActive = false
+                            coroutineScope.launch {
+                                snackbarHostState.showSnackbar("Pemilih lokasi simpan tidak tersedia.")
+                            }
+                        }
+                    }
+                )
+
+                ActiveSheet.DEVTOOLS -> DevToolsSheet(
+                    tab = activeTab,
+                    consoleLogs = state.consoleLogsByTab[activeTab.id].orEmpty(),
+                    networkLogs = state.networkLogsByTab[activeTab.id].orEmpty(),
+                    userScripts = state.userScripts,
+                    onEvaluateJs = viewModel::evaluateDevToolsJs,
+                    onClearConsole = { viewModel.clearConsoleLogs(activeTab.id) },
+                    onClearNetwork = { viewModel.clearNetworkLogs(activeTab.id) },
+                    onReloadTab = viewModel::reloadOrStop
+                )
+
+                ActiveSheet.RECORDINGS -> RecordingsSheet(
+                    recordings = recordingsList,
+                    onRefresh = {
+                        coroutineScope.launch {
+                            recordingsList = loadPerisaiRecordings(context)
+                        }
+                    },
+                    onPlay = { video ->
+                        viewModel.closeSheet()
+                        activePlayingVideo = video
+                    },
+                    onShare = { video ->
+                        isExternalIntentActive = true
+                        sharePerisaiRecording(context, video)
+                    },
+                    onDelete = { video ->
+                        coroutineScope.launch {
+                            val deleted = deletePerisaiRecording(context, video)
+                            if (deleted) {
+                                recordingsList = loadPerisaiRecordings(context)
+                                snackbarHostState.showSnackbar("Video dihapus.")
+                            } else {
+                                snackbarHostState.showSnackbar("Gagal menghapus video.")
+                            }
+                        }
+                    }
                 )
 
                 ActiveSheet.SITE_PERMISSIONS -> SitePermissionsSheet(
@@ -1123,6 +1881,8 @@ private fun PerisaiBrowserApp(
                     onUserAgentPresetChange = viewModel::setUserAgentPreset,
                     onAdBlockChange = viewModel::setAdBlockEnabled,
                     onCosmeticChange = viewModel::setCosmeticFilterEnabled,
+                    onCommunityFiltersChange = viewModel::setCommunityFiltersEnabled,
+                    onHideCookieBannersChange = viewModel::setHideCookieBanners,
                     onHttpsOnlyChange = viewModel::setHttpsOnlyEnabled,
                     onBlockPopupsChange = viewModel::setBlockPopupsEnabled,
                     onBlock3pCookiesChange = viewModel::setBlockThirdPartyCookies,
@@ -1134,6 +1894,9 @@ private fun PerisaiBrowserApp(
                     onToolbarAtTopChange = viewModel::setToolbarAtTop,
                     onForceDarkWebChange = viewModel::setForceDarkWeb,
                     onBlockSitePermissionsIncognitoChange = viewModel::setBlockSitePermissionsInIncognito,
+                    onRecordResolutionChange = viewModel::setRecordResolution,
+                    onRecordFpsChange = viewModel::setRecordFps,
+                    onRecordMicAudioChange = viewModel::setRecordMicAudio,
                     isKeepAliveActive = isKeepAliveActive,
                     isWakeLockHeld = isWakeLockHeld,
                     onSetKeepAlive = viewModel::setKeepAlive,
@@ -1162,6 +1925,44 @@ private fun copyLink(context: Context, text: String) {
     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
     clipboard?.setPrimaryClip(ClipData.newPlainText("URL", text))
 }
+
+private const val MAX_LOCAL_HTML_BYTES = 10 * 1024 * 1024
+
+private suspend fun readLocalHtmlSafely(context: Context, uri: Uri): Pair<String, String>? =
+    withContext(Dispatchers.IO) {
+        runCatching {
+            var displayName = "index.html"
+            context.contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (nameIdx >= 0) {
+                        val candidate = cursor.getString(nameIdx)
+                        if (!candidate.isNullOrBlank()) displayName = candidate
+                    }
+                }
+            }
+            val bytes = context.contentResolver.openInputStream(uri)?.use { stream ->
+                val out = java.io.ByteArrayOutputStream()
+                val buffer = ByteArray(8192)
+                var total = 0
+                while (true) {
+                    val read = stream.read(buffer)
+                    if (read <= 0) break
+                    total += read
+                    if (total > MAX_LOCAL_HTML_BYTES) return@withContext null
+                    out.write(buffer, 0, read)
+                }
+                out.toByteArray()
+            } ?: return@withContext null
+            displayName to String(bytes, Charsets.UTF_8)
+        }.getOrNull()
+    }
 
 private fun requestPinWebsiteShortcut(context: Context, url: String, title: String): Boolean {
     if (!UrlSafety.isSafeWebUrl(url)) return false

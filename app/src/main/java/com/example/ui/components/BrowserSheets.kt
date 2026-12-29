@@ -2,6 +2,7 @@ package com.example.ui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,6 +20,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
@@ -28,11 +30,15 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.Public
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -56,8 +62,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.CustomFilterRule
 import com.example.engine.BlockCategory
+import com.example.engine.CommunityFilterStatus
 import com.example.engine.UrlSafety
+import java.text.NumberFormat
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import com.example.ui.BrowserTab
+import com.example.ui.TAB_WORKSPACES
 import com.example.ui.theme.LocalPerisaiExtras
 
 @Composable
@@ -67,6 +79,8 @@ fun TabsSwitcherSheet(
     onSelectTab: (String) -> Unit,
     onCloseTab: (String) -> Unit,
     onNewNormalTab: () -> Unit,
+    onNewNormalTabInGroup: (groupName: String) -> Unit = { onNewNormalTab() },
+    onSetTabGroup: (tabId: String, groupName: String) -> Unit = { _, _ -> },
     onNewIncognitoTab: () -> Unit,
     onCloseAllNormal: () -> Unit = {},
     onWipeAllIncognito: () -> Unit
@@ -74,10 +88,16 @@ fun TabsSwitcherSheet(
     val extras = LocalPerisaiExtras.current
     val activeTab = tabs.firstOrNull { it.id == activeTabId }
     var showIncognito by remember(activeTab?.isIncognito) { mutableStateOf(activeTab?.isIncognito == true) }
+    var selectedGroup by remember { mutableStateOf("Semua") }
 
     val normalTabs = tabs.filter { !it.isIncognito }
     val incognitoTabs = tabs.filter { it.isIncognito }
-    val displayed = if (showIncognito) incognitoTabs else normalTabs
+    val filteredNormalTabs = if (selectedGroup == "Semua") {
+        normalTabs
+    } else {
+        normalTabs.filter { it.groupName == selectedGroup }
+    }
+    val displayed = if (showIncognito) incognitoTabs else filteredNormalTabs
 
     Column(
         modifier = Modifier
@@ -153,6 +173,28 @@ fun TabsSwitcherSheet(
             )
         }
 
+        if (!showIncognito) {
+            val chipScroll = rememberScrollState()
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(chipScroll),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                val filterOptions = listOf("Semua") + TAB_WORKSPACES
+                filterOptions.forEach { group ->
+                    val count = if (group == "Semua") normalTabs.size
+                    else normalTabs.count { it.groupName == group }
+                    FluentOptionChip(
+                        label = "$group ($count)",
+                        selected = selectedGroup == group,
+                        onClick = { selectedGroup = group },
+                        modifier = Modifier.testTag("workspace_chip_${group.lowercase().replace(" ", "_")}")
+                    )
+                }
+            }
+        }
+
         if (displayed.isEmpty()) {
             Box(
                 modifier = Modifier
@@ -171,7 +213,11 @@ fun TabsSwitcherSheet(
                         modifier = Modifier.size(32.dp)
                     )
                     Text(
-                        text = if (showIncognito) "Tidak ada tab Incognito" else "Tidak ada tab",
+                        text = when {
+                            showIncognito -> "Tidak ada tab Incognito"
+                            selectedGroup != "Semua" -> "Belum ada tab di grup $selectedGroup"
+                            else -> "Tidak ada tab"
+                        },
                         style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.onSurface
                     )
@@ -192,7 +238,8 @@ fun TabsSwitcherSheet(
                         tab = tab,
                         isActive = tab.id == activeTabId,
                         onClick = { onSelectTab(tab.id) },
-                        onClose = { onCloseTab(tab.id) }
+                        onClose = { onCloseTab(tab.id) },
+                        onChangeGroup = { newGroup -> onSetTabGroup(tab.id, newGroup) }
                     )
                 }
             }
@@ -205,7 +252,10 @@ fun TabsSwitcherSheet(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Surface(
-                onClick = onNewNormalTab,
+                onClick = {
+                    val targetGroup = if (selectedGroup == "Semua") "Umum" else selectedGroup
+                    onNewNormalTabInGroup(targetGroup)
+                },
                 shape = RoundedCornerShape(6.dp),
                 color = MaterialTheme.colorScheme.surface,
                 modifier = Modifier
@@ -298,9 +348,11 @@ private fun TabPreviewCard(
     tab: BrowserTab,
     isActive: Boolean,
     onClick: () -> Unit,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    onChangeGroup: (String) -> Unit = {}
 ) {
     val extras = LocalPerisaiExtras.current
+    var showGroupMenu by remember { mutableStateOf(false) }
     val borderColor = if (isActive) {
         MaterialTheme.colorScheme.primary
     } else {
@@ -357,17 +409,58 @@ private fun TabPreviewCard(
                 modifier = Modifier.padding(end = 8.dp)
             )
 
-            if (tab.totalBlocked > 0) {
-                Surface(
-                    shape = RoundedCornerShape(4.dp),
-                    color = extras.shieldGreenContainer
-                ) {
-                    Text(
-                        text = "${tab.totalBlocked} diblokir",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = extras.shieldGreen,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                    )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(end = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (!tab.isIncognito) {
+                    Box {
+                        Surface(
+                            onClick = { showGroupMenu = true },
+                            shape = RoundedCornerShape(4.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                            modifier = Modifier.testTag("tab_group_badge")
+                        ) {
+                            Text(
+                                text = tab.groupName,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = showGroupMenu,
+                            onDismissRequest = { showGroupMenu = false }
+                        ) {
+                            TAB_WORKSPACES.forEach { group ->
+                                DropdownMenuItem(
+                                    text = { Text(group) },
+                                    onClick = {
+                                        showGroupMenu = false
+                                        onChangeGroup(group)
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+                if (tab.totalBlocked > 0) {
+                    Surface(
+                        shape = RoundedCornerShape(4.dp),
+                        color = extras.shieldGreenContainer
+                    ) {
+                        Text(
+                            text = "${tab.totalBlocked} diblokir",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = extras.shieldGreen,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
                 }
             }
         }
@@ -382,8 +475,14 @@ fun AdBlockShieldSheet(
     totalAdsAllTime: Long,
     totalTrackersAllTime: Long,
     customRules: List<CustomFilterRule>,
+    communityFilterStatus: CommunityFilterStatus = CommunityFilterStatus(),
+    communityFiltersEnabled: Boolean = true,
+    hideCookieBanners: Boolean = true,
     onToggleGlobalAdBlock: (Boolean) -> Unit,
     onToggleSiteAllowlist: () -> Unit,
+    onToggleCommunityFilters: (Boolean) -> Unit = {},
+    onToggleHideCookieBanners: (Boolean) -> Unit = {},
+    onRefreshCommunityFilters: () -> Unit = {},
     onAddRule: (domain: String, isAllowlist: Boolean) -> Unit,
     onDeleteRule: (Long) -> Unit
 ) {
@@ -493,6 +592,115 @@ fun AdBlockShieldSheet(
                     accent = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.weight(1f)
                 )
+            }
+        }
+
+        item {
+            val numberFmt = remember { NumberFormat.getIntegerInstance(Locale.forLanguageTag("id-ID")) }
+            val dateFmt = remember { SimpleDateFormat("dd MMM HH:mm", Locale.forLanguageTag("id-ID")) }
+            val subtitle = when {
+                communityFilterStatus.isUpdating -> "Mengunduh EasyList & EasyPrivacy…"
+                communityFilterStatus.lastError != null -> "Gagal: ${communityFilterStatus.lastError}"
+                communityFilterStatus.totalDomainCount > 0 -> {
+                    val countText = numberFmt.format(communityFilterStatus.totalDomainCount)
+                    val dateText = if (communityFilterStatus.lastUpdatedMs > 0L) {
+                        " • ${dateFmt.format(Date(communityFilterStatus.lastUpdatedMs))}"
+                    } else ""
+                    "$countText domain aktif$dateText"
+                }
+                else -> "Belum diunduh • ketuk Perbarui"
+            }
+            FluentCard {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "EasyList & EasyPrivacy",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (communityFilterStatus.lastError != null) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    FilledTonalButton(
+                        onClick = onRefreshCommunityFilters,
+                        enabled = !communityFilterStatus.isUpdating,
+                        shape = RoundedCornerShape(6.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier.testTag("refresh_community_filters_button")
+                    ) {
+                        if (communityFilterStatus.isUpdating) {
+                            CircularProgressIndicator(
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Outlined.Refresh,
+                                contentDescription = null,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+                        Spacer(Modifier.width(4.dp))
+                        Text("Perbarui", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+                HorizontalDivider(color = extras.dividerSubtle)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 14.dp, end = 6.dp, top = 2.dp, bottom = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Aktifkan Filter Komunitas",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f)
+                    )
+                    FluentSwitch(
+                        checked = communityFiltersEnabled,
+                        onCheckedChange = onToggleCommunityFilters,
+                        checkedColor = extras.shieldGreen,
+                        modifier = Modifier.testTag("sheet_community_filters_switch")
+                    )
+                }
+                HorizontalDivider(color = extras.dividerSubtle)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 14.dp, end = 6.dp, top = 2.dp, bottom = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Sembunyikan Banner Cookie",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f)
+                    )
+                    FluentSwitch(
+                        checked = hideCookieBanners,
+                        onCheckedChange = onToggleHideCookieBanners,
+                        checkedColor = extras.shieldGreen,
+                        modifier = Modifier.testTag("sheet_cookie_banners_switch")
+                    )
+                }
             }
         }
 

@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -16,9 +17,10 @@ import kotlinx.coroutines.launch
         CustomFilterRule::class,
         AdBlockStats::class,
         DownloadEntry::class,
-        SitePermissionEntry::class
+        SitePermissionEntry::class,
+        UserScriptEntry::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class BrowserDatabase : RoomDatabase() {
@@ -28,10 +30,32 @@ abstract class BrowserDatabase : RoomDatabase() {
     abstract fun adBlockStatsDao(): AdBlockStatsDao
     abstract fun downloadDao(): DownloadDao
     abstract fun sitePermissionDao(): SitePermissionDao
+    abstract fun userScriptDao(): UserScriptDao
 
     companion object {
         @Volatile
         private var INSTANCE: BrowserDatabase? = null
+
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `user_scripts` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `hostPattern` TEXT NOT NULL,
+                        `scriptType` TEXT NOT NULL,
+                        `code` TEXT NOT NULL,
+                        `enabled` INTEGER NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_user_scripts_enabled` ON `user_scripts` (`enabled`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_user_scripts_updatedAt` ON `user_scripts` (`updatedAt`)")
+            }
+        }
 
         fun getInstance(context: Context): BrowserDatabase {
             return INSTANCE ?: synchronized(this) {
@@ -45,6 +69,7 @@ abstract class BrowserDatabase : RoomDatabase() {
                 BrowserDatabase::class.java,
                 "perisai_browser.db"
             )
+                .addMigrations(MIGRATION_3_4)
                 .fallbackToDestructiveMigration(dropAllTables = true)
                 .addCallback(object : Callback() {
                     override fun onCreate(db: SupportSQLiteDatabase) {

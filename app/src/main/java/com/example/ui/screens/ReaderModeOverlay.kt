@@ -3,6 +3,7 @@ package com.example.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
@@ -37,11 +39,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
 import com.example.ui.ReaderArticle
 import com.example.ui.ReaderTheme
 
@@ -139,12 +143,28 @@ fun ReaderModeOverlay(
                 ) {
                     item {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            if (article.host.isNotBlank()) {
-                                Text(
-                                    text = article.host,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = mutedColor
-                                )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                if (article.host.isNotBlank()) {
+                                    Text(
+                                        text = article.host,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = mutedColor
+                                    )
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(4.dp),
+                                    color = inkColor.copy(alpha = 0.08f)
+                                ) {
+                                    Text(
+                                        text = "~${article.readingMinutes} mnt baca",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = mutedColor,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
                             }
                             Text(
                                 text = article.title,
@@ -223,6 +243,73 @@ fun ReaderModeOverlay(
                                     color = inkColor,
                                     modifier = Modifier.weight(1f)
                                 )
+                            }
+
+                            "img" -> {
+                                if (!block.imageUrl.isNullOrBlank()) {
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        AsyncImage(
+                                            model = block.imageUrl,
+                                            contentDescription = block.text.ifBlank { "Gambar artikel" },
+                                            contentScale = ContentScale.FillWidth,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .border(1.dp, dividerColor, RoundedCornerShape(8.dp))
+                                        )
+                                        if (block.text.isNotBlank()) {
+                                            Text(
+                                                text = block.text,
+                                                style = MaterialTheme.typography.labelSmall.copy(fontStyle = FontStyle.Italic),
+                                                color = mutedColor
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            "table" -> {
+                                if (block.rows.isNotEmpty()) {
+                                    val hScroll = rememberScrollState()
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .border(1.dp, inkColor.copy(alpha = 0.14f), RoundedCornerShape(8.dp))
+                                            .horizontalScroll(hScroll)
+                                    ) {
+                                        block.rows.forEachIndexed { rowIdx, row ->
+                                            val isHeader = rowIdx == 0
+                                            Row(
+                                                modifier = Modifier
+                                                    .background(
+                                                        if (isHeader) inkColor.copy(alpha = 0.08f)
+                                                        else Color.Transparent
+                                                    )
+                                            ) {
+                                                row.forEach { cell ->
+                                                    Text(
+                                                        text = cell,
+                                                        style = MaterialTheme.typography.bodySmall.copy(
+                                                            fontSize = (fontSizeSp - 2f).coerceAtLeast(12f).sp,
+                                                            fontWeight = if (isHeader) FontWeight.SemiBold else FontWeight.Normal
+                                                        ),
+                                                        color = inkColor,
+                                                        modifier = Modifier
+                                                            .widthIn(min = 96.dp, max = 220.dp)
+                                                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                                                    )
+                                                }
+                                            }
+                                            if (rowIdx < block.rows.lastIndex) {
+                                                HorizontalDivider(color = dividerColor)
+                                            }
+                                        }
+                                    }
+                                }
                             }
 
                             else -> Text(

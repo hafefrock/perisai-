@@ -111,3 +111,20 @@ interface SitePermissionDao {
     suspend fun clearAll()
 }
 
+@Dao
+interface UserScriptDao {
+    @Query("SELECT * FROM user_scripts ORDER BY updatedAt DESC, id DESC")
+    fun observeAll(): Flow<List<UserScriptEntry>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entry: UserScriptEntry): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(entries: List<UserScriptEntry>)
+
+    @Query("UPDATE user_scripts SET enabled = :enabled, updatedAt = :updatedAt WHERE id = :id")
+    suspend fun updateEnabled(id: Long, enabled: Boolean, updatedAt: Long = System.currentTimeMillis())
+
+    @Query("DELETE FROM user_scripts WHERE id = :id")
+    suspend fun deleteById(id: Long)
+}

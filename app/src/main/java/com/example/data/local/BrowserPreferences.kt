@@ -5,6 +5,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -81,6 +82,20 @@ enum class AccentColor(val id: String, val label: String) {
     }
 }
 
+enum class RecordResolution(
+    val id: String,
+    val label: String,
+    val shortCap: Float,
+    val longCap: Float
+) {
+    HD_720("720p", "720p", 720f, 1280f),
+    FHD_1080("1080p", "1080p", 1080f, 1920f);
+
+    companion object {
+        fun fromId(id: String?): RecordResolution = entries.firstOrNull { it.id == id } ?: HD_720
+    }
+}
+
 data class PrivacySettings(
     val adBlockEnabled: Boolean = true,
     val cosmeticFilterEnabled: Boolean = true,
@@ -99,7 +114,12 @@ data class PrivacySettings(
     val userAgentPreset: UserAgentPreset = UserAgentPreset.DEFAULT,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val accentColor: AccentColor = AccentColor.BLUE,
-    val searchEngine: SearchEngine = SearchEngine.DUCKDUCKGO
+    val searchEngine: SearchEngine = SearchEngine.DUCKDUCKGO,
+    val recordResolution: RecordResolution = RecordResolution.HD_720,
+    val recordFps: Int = 30,
+    val recordMicAudio: Boolean = false,
+    val communityFiltersEnabled: Boolean = true,
+    val hideCookieBanners: Boolean = true
 )
 
 class BrowserPreferences(private val context: Context) {
@@ -123,6 +143,11 @@ class BrowserPreferences(private val context: Context) {
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val ACCENT_COLOR = stringPreferencesKey("accent_color")
         val SEARCH_ENGINE = stringPreferencesKey("search_engine_id")
+        val RECORD_RESOLUTION = stringPreferencesKey("record_resolution")
+        val RECORD_FPS = intPreferencesKey("record_fps")
+        val RECORD_MIC_AUDIO = booleanPreferencesKey("record_mic_audio")
+        val COMMUNITY_FILTERS_ENABLED = booleanPreferencesKey("community_filters_enabled")
+        val HIDE_COOKIE_BANNERS = booleanPreferencesKey("hide_cookie_banners")
     }
 
     val settingsFlow: Flow<PrivacySettings> = context.perisaiDataStore.data.map { prefs ->
@@ -144,7 +169,12 @@ class BrowserPreferences(private val context: Context) {
             userAgentPreset = UserAgentPreset.fromId(prefs[Keys.USER_AGENT_PRESET]),
             themeMode = ThemeMode.fromId(prefs[Keys.THEME_MODE]),
             accentColor = AccentColor.fromId(prefs[Keys.ACCENT_COLOR]),
-            searchEngine = SearchEngine.fromId(prefs[Keys.SEARCH_ENGINE])
+            searchEngine = SearchEngine.fromId(prefs[Keys.SEARCH_ENGINE]),
+            recordResolution = RecordResolution.fromId(prefs[Keys.RECORD_RESOLUTION]),
+            recordFps = (prefs[Keys.RECORD_FPS] ?: 30).let { if (it in listOf(15, 24, 30, 60)) it else 30 },
+            recordMicAudio = prefs[Keys.RECORD_MIC_AUDIO] ?: false,
+            communityFiltersEnabled = prefs[Keys.COMMUNITY_FILTERS_ENABLED] ?: true,
+            hideCookieBanners = prefs[Keys.HIDE_COOKIE_BANNERS] ?: true
         )
     }
 
@@ -224,5 +254,26 @@ class BrowserPreferences(private val context: Context) {
 
     suspend fun setSearchEngine(engine: SearchEngine) {
         context.perisaiDataStore.edit { it[Keys.SEARCH_ENGINE] = engine.id }
+    }
+
+    suspend fun setRecordResolution(resolution: RecordResolution) {
+        context.perisaiDataStore.edit { it[Keys.RECORD_RESOLUTION] = resolution.id }
+    }
+
+    suspend fun setRecordFps(fps: Int) {
+        val clamped = if (fps in listOf(15, 24, 30, 60)) fps else 30
+        context.perisaiDataStore.edit { it[Keys.RECORD_FPS] = clamped }
+    }
+
+    suspend fun setRecordMicAudio(enabled: Boolean) {
+        context.perisaiDataStore.edit { it[Keys.RECORD_MIC_AUDIO] = enabled }
+    }
+
+    suspend fun setCommunityFiltersEnabled(enabled: Boolean) {
+        context.perisaiDataStore.edit { it[Keys.COMMUNITY_FILTERS_ENABLED] = enabled }
+    }
+
+    suspend fun setHideCookieBanners(enabled: Boolean) {
+        context.perisaiDataStore.edit { it[Keys.HIDE_COOKIE_BANNERS] = enabled }
     }
 }

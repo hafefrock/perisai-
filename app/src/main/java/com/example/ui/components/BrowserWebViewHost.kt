@@ -14,6 +14,7 @@ import android.view.MenuItem
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
 import android.webkit.GeolocationPermissions
 import android.webkit.PermissionRequest
@@ -34,15 +35,24 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.data.local.PrivacySettings
 import com.example.data.local.UserAgentPreset
+import com.example.data.local.UserScriptEntry
 import com.example.engine.AdBlockEngine
 import com.example.engine.BlockCategory
+import com.example.engine.FrameByFrameVideoExporter
+import com.example.engine.LocalProjectBundle
+import com.example.engine.LocalProjectServer
 import com.example.engine.PERISAI_NEWTAB_URL
+import com.example.engine.PerisaiVideoJsBridge
 import com.example.engine.UrlSafety
+import com.example.engine.UserScriptEngine
 import com.example.engine.WebScripts
 import com.example.ui.BrowserTab
 import com.example.ui.DownloadRequestPayload
 import com.example.ui.LongPressContext
+import org.json.JSONObject
 import org.json.JSONTokener
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicReference
 
 private val GPC_HEADERS: Map<String, String> = mapOf(
     "Sec-GPC" to "1",
@@ -74,11 +84,37 @@ class WebViewPool(
     private val onPullRefresh: (tabId: String) -> Unit,
     private val onSearchSelectedText: (text: String, isIncognito: Boolean) -> Unit,
     private val onPermissionRequest: (request: PermissionRequest, isIncognito: Boolean) -> Unit,
-    private val onGeolocationPrompt: (origin: String, callback: GeolocationPermissions.Callback, isIncognito: Boolean) -> Unit
+    private val onGeolocationPrompt: (origin: String, callback: GeolocationPermissions.Callback, isIncognito: Boolean) -> Unit,
+    private val onConsoleMessage: (tabId: String, level: String, message: String, source: String) -> Unit = { _, _, _, _ -> },
+    private val onNetworkRequest: (tabId: String, url: String, status: String) -> Unit = { _, _, _ -> },
+    private val frameExporter: FrameByFrameVideoExporter? = null
 ) {
     private val webViews = mutableMapOf<String, WebView>()
     private val defaultUserAgent: String by lazy { WebSettings.getDefaultUserAgent(context) }
     private val pageHosts = mutableMapOf<String, String>()
+    private val pageUrls = ConcurrentHashMap<String, String>()
+    private val pendingLocalHtml = mutableMapOf<String, Pair<String, String>>()
+    private val localProjects = ConcurrentHashMap<String, LocalProjectBundle>()
+    private val pendingLocalProjectUrl = ConcurrentHashMap<String, String>()
+    private val userScriptsRef = AtomicReference<List<UserScriptEntry>>(emptyList())
+
+    fun updateUserScripts(scripts: List<UserScriptEntry>) {
+        userScriptsRef.set(scripts)
+    }
+
+    fun getWebView(tabId: String): WebView? = webViews[tabId]
+
+    fun dispatchVideoExportEvent(tabId: String, ok: Boolean, fileName: String, frames: Int, error: String? = null) {
+        val wv = webViews[tabId] ?: return
+        val detail = JSONObject().apply {
+            put("ok", ok)
+            put("fileName", fileName)
+            put("frames", frames)
+            if (error != null) put("error", error)
+        }.toString()
+        val js = "window.dispatchEvent(new CustomEvent('perisai:video-done',{detail:$detail}));"
+        wv.post { wv.evaluateJavascript(js, null) }
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     fun getOrCreate(tab: BrowserTab): WebView {
@@ -229,6 +265,21 @@ class WebViewPool(
                 !currentSettings.blockThirdPartyCookies && !tab.isIncognito
             )
 
+            if (frameExporter != null) {
+                addJavascriptInterface(
+                    PerisaiVideoJsBridge(
+                        tabId = tab.id,
+                        exporter = frameExporter,
+                        isLocalOriginAllowed = {
+                            val currentUrl = pageUrls[tab.id].orEmpty()
+                            UrlSafety.isLocalHtmlUri(currentUrl) ||
+                                UrlSafety.isLocalHost(UrlSafety.extractHost(currentUrl))
+                        }
+                    ),
+                    "PerisaiVideo"
+                )
+            }
+
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                     val uri = request?.url ?: return false
@@ -237,7 +288,11 @@ class WebViewPool(
                         onUnsafeSchemeBlocked(scheme.ifBlank { "unknown" })
                         return true
                     }
-                    if (this@WebViewPool.getSettings().httpsOnlyEnabled && scheme == "http" && request.isForMainFrame) {
+                    if (this@WebViewPool.getSettings().httpsOnlyEnabled &&
+                        scheme == "http" &&
+                        request.isForMainFrame &&
+                        !UrlSafety.isLocalHost(uri.host)
+                    ) {
                         val upgraded = uri.buildUpon().scheme("https").build().toString()
                         val headers = gpcHeaders(this@WebViewPool.getSettings())
                         if (headers.isNotEmpty()) view?.loadUrl(upgraded, headers) else view?.loadUrl(upgraded)
@@ -247,23 +302,44 @@ class WebViewPool(
                 }
 
                 override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
-                    val privacy = this@WebViewPool.getSettings()
-                    if (!privacy.adBlockEnabled) return null
                     val reqUrl = request?.url ?: return null
-                    val pageHost = pageHosts[tab.id]
-                    val result = adBlockEngine.evaluateRequest(reqUrl, pageHost)
-                    if (result != BlockCategory.ALLOWED) {
-                        val host = reqUrl.host.orEmpty().removePrefix("www.")
-                        view?.post { onResourceBlocked(tab.id, host, result) }
-                        return adBlockEngine.emptyBlockedResponse()
+                    val reqUrlStr = reqUrl.toString()
+                    if (reqUrl.host.equals("perisai.localhost", ignoreCase = true)) {
+                        val project = localProjects[tab.id] ?: return null
+                        if (!tab.isIncognito) {
+                            view?.post { onNetworkRequest(tab.id, reqUrlStr, "LOKAL") }
+                        }
+                        return LocalProjectServer.buildResponse(context, project, reqUrl)
+                    }
+                    val privacy = this@WebViewPool.getSettings()
+                    if (privacy.adBlockEnabled) {
+                        val pageHost = pageHosts[tab.id]
+                        val result = adBlockEngine.evaluateRequest(reqUrl, pageHost)
+                        if (result != BlockCategory.ALLOWED) {
+                            val host = reqUrl.host.orEmpty().removePrefix("www.")
+                            view?.post {
+                                onResourceBlocked(tab.id, host, result)
+                                if (!tab.isIncognito) onNetworkRequest(tab.id, reqUrlStr, "BLOKIR")
+                            }
+                            return adBlockEngine.emptyBlockedResponse()
+                        }
+                    }
+                    if (!tab.isIncognito && (reqUrl.scheme == "http" || reqUrl.scheme == "https")) {
+                        view?.post { onNetworkRequest(tab.id, reqUrlStr, "OK") }
                     }
                     return null
                 }
 
                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                     val safeUrl = url.orEmpty()
+                    pageUrls[tab.id] = safeUrl
                     pageHosts[tab.id] = UrlSafety.extractHost(safeUrl)
-                    if (this@WebViewPool.getSettings().gpcEnabled) {
+                    val isLocal = UrlSafety.isLocalHtmlUri(safeUrl) ||
+                        UrlSafety.isLocalHost(UrlSafety.extractHost(safeUrl))
+                    if (!isLocal) {
+                        frameExporter?.cancel(tabIdOnly = tab.id)
+                    }
+                    if (this@WebViewPool.getSettings().gpcEnabled && !isLocal) {
                         view?.evaluateJavascript(WebScripts.GPC_ENABLE_JS, null)
                     }
                     onPageStarted(
@@ -276,17 +352,26 @@ class WebViewPool(
 
                 override fun onPageFinished(view: WebView?, url: String?) {
                     val safeUrl = url.orEmpty()
+                    pageUrls[tab.id] = safeUrl
                     val host = UrlSafety.extractHost(safeUrl)
                     pageHosts[tab.id] = host
                     val privacy = this@WebViewPool.getSettings()
-                    if (privacy.gpcEnabled) {
+                    val isLocal = UrlSafety.isLocalHtmlUri(safeUrl)
+                    if (privacy.gpcEnabled && !isLocal) {
                         view?.evaluateJavascript(WebScripts.GPC_ENABLE_JS, null)
                     }
-                    if (privacy.adBlockEnabled && privacy.cosmeticFilterEnabled && !adBlockEngine.isSiteAllowlisted(host)) {
+                    if (!isLocal && privacy.adBlockEnabled && privacy.cosmeticFilterEnabled && !adBlockEngine.isSiteAllowlisted(host)) {
                         view?.evaluateJavascript(AdBlockEngine.COSMETIC_FILTER_JS, null)
+                    }
+                    if (!isLocal && privacy.adBlockEnabled && privacy.hideCookieBanners && !adBlockEngine.isSiteAllowlisted(host)) {
+                        view?.evaluateJavascript(AdBlockEngine.COOKIE_BANNER_COSMETIC_JS, null)
                     }
                     if (privacy.forceDarkWeb) {
                         view?.evaluateJavascript(WebScripts.FORCE_DARK_ENABLE_JS, null)
+                    }
+                    val matchingScripts = UserScriptEngine.matchingScripts(userScriptsRef.get(), safeUrl)
+                    matchingScripts.forEach { script ->
+                        view?.evaluateJavascript(UserScriptEngine.buildInjectionJs(script), null)
                     }
                     onPageFinished(
                         tab.id,
@@ -351,6 +436,25 @@ class WebViewPool(
                     }
                     onGeolocationPrompt(origin, callback, tab.isIncognito)
                 }
+
+                override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+                    if (consoleMessage != null && !tab.isIncognito) {
+                        val level = when (consoleMessage.messageLevel()) {
+                            ConsoleMessage.MessageLevel.ERROR -> "ERR"
+                            ConsoleMessage.MessageLevel.WARNING -> "WARN"
+                            ConsoleMessage.MessageLevel.TIP, ConsoleMessage.MessageLevel.DEBUG -> "INFO"
+                            else -> "LOG"
+                        }
+                        val src = consoleMessage.sourceId()
+                            ?.substringAfterLast('/')
+                            ?.ifBlank { "inline" }
+                            ?: "inline"
+                        val line = consoleMessage.lineNumber()
+                        val sourceLabel = if (line > 0) "$src:$line" else src
+                        onConsoleMessage(tab.id, level, consoleMessage.message().orEmpty(), sourceLabel)
+                    }
+                    return true
+                }
             }
 
             setDownloadListener { url, userAgent, contentDisposition, mimeType, contentLength ->
@@ -367,7 +471,15 @@ class WebViewPool(
             }
         }
 
-        if (tab.url != PERISAI_NEWTAB_URL && UrlSafety.isSafeWebUrl(tab.url)) {
+        val pendingHtml = pendingLocalHtml.remove(tab.id)
+        val pendingProjectEntry = pendingLocalProjectUrl.remove(tab.id)
+        if (pendingProjectEntry != null) {
+            pageHosts[tab.id] = ""
+            webView.loadUrl(pendingProjectEntry)
+        } else if (pendingHtml != null) {
+            pageHosts[tab.id] = ""
+            webView.loadDataWithBaseURL(pendingHtml.second, pendingHtml.first, "text/html", "UTF-8", null)
+        } else if (tab.url != PERISAI_NEWTAB_URL && !UrlSafety.isLocalHtmlUri(tab.url) && UrlSafety.isSafeWebUrl(tab.url)) {
             pageHosts[tab.id] = UrlSafety.extractHost(tab.url)
             val headers = gpcHeaders(currentSettings)
             if (headers.isNotEmpty()) webView.loadUrl(tab.url, headers) else webView.loadUrl(tab.url)
@@ -442,10 +554,46 @@ class WebViewPool(
 
     fun loadUrl(tabId: String, url: String) {
         if (!UrlSafety.isSafeWebUrl(url) || url == PERISAI_NEWTAB_URL) return
+        pageUrls[tabId] = url
+        if (!UrlSafety.isLocalHtmlUri(url)) {
+            localProjects.remove(tabId)
+            pendingLocalProjectUrl.remove(tabId)
+            if (!UrlSafety.isLocalHost(UrlSafety.extractHost(url))) {
+                frameExporter?.cancel(tabIdOnly = tabId)
+            }
+        }
         pageHosts[tabId] = UrlSafety.extractHost(url)
         val headers = gpcHeaders(getSettings())
         val wv = webViews[tabId] ?: return
         if (headers.isNotEmpty()) wv.loadUrl(url, headers) else wv.loadUrl(url)
+    }
+
+    fun loadLocalHtml(tabId: String, html: String, baseUrl: String) {
+        localProjects.remove(tabId)
+        pendingLocalProjectUrl.remove(tabId)
+        pageUrls[tabId] = baseUrl
+        pageHosts[tabId] = ""
+        val wv = webViews[tabId]
+        if (wv != null) {
+            pendingLocalHtml.remove(tabId)
+            wv.loadDataWithBaseURL(baseUrl, html, "text/html", "UTF-8", null)
+        } else {
+            pendingLocalHtml[tabId] = html to baseUrl
+        }
+    }
+
+    fun loadLocalProject(tabId: String, bundle: LocalProjectBundle, entryUrl: String) {
+        pendingLocalHtml.remove(tabId)
+        localProjects[tabId] = bundle
+        pageUrls[tabId] = entryUrl
+        pageHosts[tabId] = ""
+        val wv = webViews[tabId]
+        if (wv != null) {
+            pendingLocalProjectUrl.remove(tabId)
+            wv.loadUrl(entryUrl)
+        } else {
+            pendingLocalProjectUrl[tabId] = entryUrl
+        }
     }
 
     fun goBack(tabId: String) {
@@ -504,8 +652,21 @@ class WebViewPool(
         }
     }
 
+    fun evaluateJs(tabId: String, script: String) {
+        val wv = webViews[tabId] ?: return
+        wv.evaluateJavascript(script) { result ->
+            val display = result?.takeIf { it.isNotBlank() } ?: "undefined"
+            onConsoleMessage(tabId, "RES", display, "Eval")
+        }
+    }
+
     fun destroyTab(tabId: String) {
+        frameExporter?.cancel(tabIdOnly = tabId)
         pageHosts.remove(tabId)
+        pageUrls.remove(tabId)
+        pendingLocalHtml.remove(tabId)
+        localProjects.remove(tabId)
+        pendingLocalProjectUrl.remove(tabId)
         webViews.remove(tabId)?.let { wv ->
             (wv.parent as? ViewGroup)?.removeView(wv)
             wv.stopLoading()
@@ -518,7 +679,12 @@ class WebViewPool(
      */
     fun wipeIncognitoData(tabIds: List<String>) {
         tabIds.forEach { tabId ->
+            frameExporter?.cancel(tabIdOnly = tabId)
             pageHosts.remove(tabId)
+            pageUrls.remove(tabId)
+            pendingLocalHtml.remove(tabId)
+            localProjects.remove(tabId)
+            pendingLocalProjectUrl.remove(tabId)
             webViews.remove(tabId)?.let { wv ->
                 (wv.parent as? ViewGroup)?.removeView(wv)
                 wv.stopLoading()

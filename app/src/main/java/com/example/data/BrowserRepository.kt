@@ -11,12 +11,15 @@ import com.example.data.local.FilterRuleDao
 import com.example.data.local.HistoryDao
 import com.example.data.local.HistoryEntry
 import com.example.data.local.PrivacySettings
+import com.example.data.local.RecordResolution
 import com.example.data.local.SearchEngine
 import com.example.data.local.SitePermissionDao
 import com.example.data.local.AccentColor
 import com.example.data.local.SitePermissionEntry
 import com.example.data.local.ThemeMode
 import com.example.data.local.UserAgentPreset
+import com.example.data.local.UserScriptDao
+import com.example.data.local.UserScriptEntry
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -27,6 +30,7 @@ class BrowserRepository(
     private val statsDao: com.example.data.local.AdBlockStatsDao,
     private val downloadDao: DownloadDao,
     private val sitePermissionDao: SitePermissionDao,
+    private val userScriptDao: UserScriptDao,
     private val preferences: BrowserPreferences
 ) {
     val history: Flow<List<HistoryEntry>> = historyDao.observeHistory()
@@ -34,6 +38,7 @@ class BrowserRepository(
     val filterRules: Flow<List<CustomFilterRule>> = filterRuleDao.observeRules()
     val downloads: Flow<List<DownloadEntry>> = downloadDao.observeDownloads()
     val sitePermissions: Flow<List<SitePermissionEntry>> = sitePermissionDao.observeAll()
+    val userScripts: Flow<List<UserScriptEntry>> = userScriptDao.observeAll()
     val adBlockStats: Flow<AdBlockStats> = statsDao.observeStats().map { it ?: AdBlockStats() }
     val privacySettings: Flow<PrivacySettings> = preferences.settingsFlow
 
@@ -125,6 +130,8 @@ class BrowserRepository(
     suspend fun resetStats() = statsDao.reset()
 
     suspend fun recordDownload(entry: DownloadEntry): Long = downloadDao.insert(entry)
+    suspend fun updateDownloadStatus(id: Long, status: String) =
+        downloadDao.updateStatus(id, status)
     suspend fun updateDownloadStatusBySystemId(systemId: Long, status: String) =
         downloadDao.updateStatusBySystemId(systemId, status)
     suspend fun deleteDownloadById(id: Long) = downloadDao.deleteById(id)
@@ -166,4 +173,40 @@ class BrowserRepository(
     suspend fun setThemeMode(mode: ThemeMode) = preferences.setThemeMode(mode)
     suspend fun setAccentColor(accent: AccentColor) = preferences.setAccentColor(accent)
     suspend fun setSearchEngine(engine: SearchEngine) = preferences.setSearchEngine(engine)
+
+    suspend fun upsertUserScript(entry: UserScriptEntry): Long = userScriptDao.upsert(
+        entry.copy(
+            name = entry.name.trim().ifBlank { "Skrip Tanpa Nama" },
+            hostPattern = entry.hostPattern.trim().ifBlank { "*" },
+            scriptType = if (entry.scriptType.equals("CSS", ignoreCase = true)) "CSS" else "JS",
+            updatedAt = System.currentTimeMillis()
+        )
+    )
+
+    suspend fun setUserScriptEnabled(id: Long, enabled: Boolean) =
+        userScriptDao.updateEnabled(id, enabled)
+
+    suspend fun deleteUserScript(id: Long) = userScriptDao.deleteById(id)
+
+    suspend fun importUserScripts(entries: List<UserScriptEntry>) {
+        if (entries.isEmpty()) return
+        val now = System.currentTimeMillis()
+        val sanitized = entries.map {
+            it.copy(
+                id = 0,
+                name = it.name.trim().ifBlank { "Skrip Impor" },
+                hostPattern = it.hostPattern.trim().ifBlank { "*" },
+                scriptType = if (it.scriptType.equals("CSS", ignoreCase = true)) "CSS" else "JS",
+                createdAt = now,
+                updatedAt = now
+            )
+        }
+        userScriptDao.insertAll(sanitized)
+    }
+
+    suspend fun setRecordResolution(resolution: RecordResolution) = preferences.setRecordResolution(resolution)
+    suspend fun setRecordFps(fps: Int) = preferences.setRecordFps(fps)
+    suspend fun setRecordMicAudio(enabled: Boolean) = preferences.setRecordMicAudio(enabled)
+    suspend fun setCommunityFiltersEnabled(enabled: Boolean) = preferences.setCommunityFiltersEnabled(enabled)
+    suspend fun setHideCookieBanners(enabled: Boolean) = preferences.setHideCookieBanners(enabled)
 }
