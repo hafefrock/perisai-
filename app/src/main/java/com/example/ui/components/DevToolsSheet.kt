@@ -78,9 +78,17 @@ fun DevToolsSheet(
     val consoleListState = rememberLazyListState()
     val timeFormatter = remember { SimpleDateFormat("HH:mm:ss", Locale.US) }
 
-    LaunchedEffect(consoleLogs.size, selectedTab) {
+    LaunchedEffect(selectedTab) {
         if (selectedTab == 0 && consoleLogs.isNotEmpty()) {
-            consoleListState.animateScrollToItem(consoleLogs.lastIndex)
+            consoleListState.scrollToItem(consoleLogs.lastIndex)
+        }
+    }
+    LaunchedEffect(consoleLogs.size) {
+        if (selectedTab == 0 && consoleLogs.isNotEmpty()) {
+            val lastVisible = consoleListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            if (consoleLogs.lastIndex - lastVisible <= 3) {
+                consoleListState.animateScrollToItem(consoleLogs.lastIndex)
+            }
         }
     }
 

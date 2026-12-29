@@ -39,7 +39,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -113,26 +115,33 @@ fun SplitViewContainer(
             else (maxHeight - dividerThicknessDp).coerceAtLeast(100.dp).toPx()
         }
 
-        // Keep ratio reactive while dragging without losing precision
-        var liveRatio by remember(splitRatio) { mutableFloatStateOf(splitRatio.coerceIn(0.25f, 0.75f)) }
+        // Keep ratio local while dragging so ViewModel isn't updated every pixel
+        var liveRatio by remember { mutableFloatStateOf(splitRatio.coerceIn(0.25f, 0.75f)) }
+        LaunchedEffect(splitRatio, isDragging) {
+            if (!isDragging) {
+                liveRatio = splitRatio.coerceIn(0.25f, 0.75f)
+            }
+        }
 
         if (isHorizontal) {
             Row(modifier = Modifier.fillMaxSize()) {
-                SplitPaneFrame(
-                    tab = firstTab,
-                    isFocused = firstFocused,
-                    isHorizontal = true,
-                    showSplitControls = firstFocused,
-                    onFocus = { onFocusTab(firstTab.id) },
-                    onReload = { onReloadTab(firstTab.id) },
-                    onSwap = onSwapPanes,
-                    onCycleOrientation = onCycleOrientation,
-                    onCloseSplit = onCloseSplit,
-                    modifier = Modifier
-                        .weight(liveRatio)
-                        .fillMaxHeight()
-                ) {
-                    paneContent(firstTab, firstFocused)
+                key(firstTab.id) {
+                    SplitPaneFrame(
+                        tab = firstTab,
+                        isFocused = firstFocused,
+                        isHorizontal = true,
+                        showSplitControls = firstFocused,
+                        onFocus = { onFocusTab(firstTab.id) },
+                        onReload = { onReloadTab(firstTab.id) },
+                        onSwap = onSwapPanes,
+                        onCycleOrientation = onCycleOrientation,
+                        onCloseSplit = onCloseSplit,
+                        modifier = Modifier
+                            .weight(liveRatio)
+                            .fillMaxHeight()
+                    ) {
+                        paneContent(firstTab, firstFocused)
+                    }
                 }
 
                 SplitResizeDivider(
@@ -156,9 +165,11 @@ fun SplitViewContainer(
                             nextRaw
                         }
                         liveRatio = next
-                        onRatioChange(next)
                     },
-                    onDragEnd = { isDragging = false },
+                    onDragEnd = {
+                        isDragging = false
+                        onRatioChange(liveRatio)
+                    },
                     onDoubleTapReset = {
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                         liveRatio = 0.5f
@@ -169,40 +180,44 @@ fun SplitViewContainer(
                         .fillMaxHeight()
                 )
 
-                SplitPaneFrame(
-                    tab = secondTab,
-                    isFocused = secondFocused,
-                    isHorizontal = true,
-                    showSplitControls = secondFocused,
-                    onFocus = { onFocusTab(secondTab.id) },
-                    onReload = { onReloadTab(secondTab.id) },
-                    onSwap = onSwapPanes,
-                    onCycleOrientation = onCycleOrientation,
-                    onCloseSplit = onCloseSplit,
-                    modifier = Modifier
-                        .weight(1f - liveRatio)
-                        .fillMaxHeight()
-                ) {
-                    paneContent(secondTab, secondFocused)
+                key(secondTab.id) {
+                    SplitPaneFrame(
+                        tab = secondTab,
+                        isFocused = secondFocused,
+                        isHorizontal = true,
+                        showSplitControls = secondFocused,
+                        onFocus = { onFocusTab(secondTab.id) },
+                        onReload = { onReloadTab(secondTab.id) },
+                        onSwap = onSwapPanes,
+                        onCycleOrientation = onCycleOrientation,
+                        onCloseSplit = onCloseSplit,
+                        modifier = Modifier
+                            .weight(1f - liveRatio)
+                            .fillMaxHeight()
+                    ) {
+                        paneContent(secondTab, secondFocused)
+                    }
                 }
             }
         } else {
             Column(modifier = Modifier.fillMaxSize()) {
-                SplitPaneFrame(
-                    tab = firstTab,
-                    isFocused = firstFocused,
-                    isHorizontal = false,
-                    showSplitControls = firstFocused,
-                    onFocus = { onFocusTab(firstTab.id) },
-                    onReload = { onReloadTab(firstTab.id) },
-                    onSwap = onSwapPanes,
-                    onCycleOrientation = onCycleOrientation,
-                    onCloseSplit = onCloseSplit,
-                    modifier = Modifier
-                        .weight(liveRatio)
-                        .fillMaxWidth()
-                ) {
-                    paneContent(firstTab, firstFocused)
+                key(firstTab.id) {
+                    SplitPaneFrame(
+                        tab = firstTab,
+                        isFocused = firstFocused,
+                        isHorizontal = false,
+                        showSplitControls = firstFocused,
+                        onFocus = { onFocusTab(firstTab.id) },
+                        onReload = { onReloadTab(firstTab.id) },
+                        onSwap = onSwapPanes,
+                        onCycleOrientation = onCycleOrientation,
+                        onCloseSplit = onCloseSplit,
+                        modifier = Modifier
+                            .weight(liveRatio)
+                            .fillMaxWidth()
+                    ) {
+                        paneContent(firstTab, firstFocused)
+                    }
                 }
 
                 SplitResizeDivider(
@@ -226,9 +241,11 @@ fun SplitViewContainer(
                             nextRaw
                         }
                         liveRatio = next
-                        onRatioChange(next)
                     },
-                    onDragEnd = { isDragging = false },
+                    onDragEnd = {
+                        isDragging = false
+                        onRatioChange(liveRatio)
+                    },
                     onDoubleTapReset = {
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                         liveRatio = 0.5f
@@ -239,21 +256,23 @@ fun SplitViewContainer(
                         .fillMaxWidth()
                 )
 
-                SplitPaneFrame(
-                    tab = secondTab,
-                    isFocused = secondFocused,
-                    isHorizontal = false,
-                    showSplitControls = secondFocused,
-                    onFocus = { onFocusTab(secondTab.id) },
-                    onReload = { onReloadTab(secondTab.id) },
-                    onSwap = onSwapPanes,
-                    onCycleOrientation = onCycleOrientation,
-                    onCloseSplit = onCloseSplit,
-                    modifier = Modifier
-                        .weight(1f - liveRatio)
-                        .fillMaxWidth()
-                ) {
-                    paneContent(secondTab, secondFocused)
+                key(secondTab.id) {
+                    SplitPaneFrame(
+                        tab = secondTab,
+                        isFocused = secondFocused,
+                        isHorizontal = false,
+                        showSplitControls = secondFocused,
+                        onFocus = { onFocusTab(secondTab.id) },
+                        onReload = { onReloadTab(secondTab.id) },
+                        onSwap = onSwapPanes,
+                        onCycleOrientation = onCycleOrientation,
+                        onCloseSplit = onCloseSplit,
+                        modifier = Modifier
+                            .weight(1f - liveRatio)
+                            .fillMaxWidth()
+                    ) {
+                        paneContent(secondTab, secondFocused)
+                    }
                 }
             }
         }

@@ -39,10 +39,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -94,17 +96,33 @@ fun FloatingBrowserWindow(
         val minH = 190f.coerceAtMost(containerH - 12f)
         val maxH = (containerH - 12f).coerceAtLeast(minH)
 
-        var wDp by remember(widthDp, maxW) { mutableFloatStateOf(widthDp.coerceIn(minW, maxW)) }
-        var hDp by remember(heightDp, maxH) { mutableFloatStateOf(heightDp.coerceIn(minH, maxH)) }
-        var xDp by remember(offsetXDp, containerW, wDp, isMinimized) {
+        var wDp by remember(tab.id) { mutableFloatStateOf(widthDp.coerceIn(minW, maxW)) }
+        var hDp by remember(tab.id) { mutableFloatStateOf(heightDp.coerceIn(minH, maxH)) }
+        var xDp by remember(tab.id) {
             val boundW = if (isMinimized) 140f else wDp
             mutableFloatStateOf(offsetXDp.coerceIn(4f, (containerW - boundW - 4f).coerceAtLeast(4f)))
         }
-        var yDp by remember(offsetYDp, containerH, hDp, isMinimized) {
+        var yDp by remember(tab.id) {
             val boundH = if (isMinimized) 56f else hDp
             mutableFloatStateOf(offsetYDp.coerceIn(4f, (containerH - boundH - 4f).coerceAtLeast(4f)))
         }
         var isResizing by remember { mutableStateOf(false) }
+
+        val currentContainerW by rememberUpdatedState(containerW)
+        val currentContainerH by rememberUpdatedState(containerH)
+        val currentMinW by rememberUpdatedState(minW)
+        val currentMinH by rememberUpdatedState(minH)
+        val currentOnBoundsChange by rememberUpdatedState(onBoundsChange)
+
+        // Clamp cleanly when container dimensions or minimized mode change (never mid-drag)
+        LaunchedEffect(containerW, containerH, isMinimized) {
+            wDp = wDp.coerceIn(minW, maxW)
+            hDp = hDp.coerceIn(minH, maxH)
+            val boundW = if (isMinimized) 140f else wDp
+            val boundH = if (isMinimized) 56f else hDp
+            xDp = xDp.coerceIn(4f, (containerW - boundW - 4f).coerceAtLeast(4f))
+            yDp = yDp.coerceIn(4f, (containerH - boundH - 4f).coerceAtLeast(4f))
+        }
 
         if (isMinimized) {
             // Compact draggable bubble to restore or close the floating window
@@ -112,7 +130,7 @@ fun FloatingBrowserWindow(
                 onClick = { onToggleMinimize(false) },
                 shape = RoundedCornerShape(24.dp),
                 color = extras.acrylicSurface,
-                shadowElevation = 6.dp,
+                shadowElevation = 4.dp,
                 modifier = Modifier
                     .offset {
                         IntOffset(
@@ -126,15 +144,18 @@ fun FloatingBrowserWindow(
                         color = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f),
                         shape = RoundedCornerShape(24.dp)
                     )
-                    .pointerInput(containerW, containerH) {
-                        detectDragGestures { change, dragAmount ->
-                            change.consume()
-                            val dxDp = with(density) { dragAmount.x.toDp().value }
-                            val dyDp = with(density) { dragAmount.y.toDp().value }
-                            xDp = (xDp + dxDp).coerceIn(4f, (containerW - 140f).coerceAtLeast(4f))
-                            yDp = (yDp + dyDp).coerceIn(4f, (containerH - 56f).coerceAtLeast(4f))
-                            onBoundsChange(null, null, xDp, yDp)
-                        }
+                    .pointerInput(tab.id) {
+                        detectDragGestures(
+                            onDragEnd = { currentOnBoundsChange(null, null, xDp, yDp) },
+                            onDragCancel = { currentOnBoundsChange(null, null, xDp, yDp) },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                val dxDp = with(density) { dragAmount.x.toDp().value }
+                                val dyDp = with(density) { dragAmount.y.toDp().value }
+                                xDp = (xDp + dxDp).coerceIn(4f, (currentContainerW - 140f).coerceAtLeast(4f))
+                                yDp = (yDp + dyDp).coerceIn(4f, (currentContainerH - 56f).coerceAtLeast(4f))
+                            }
+                        )
                     }
                     .testTag("floating_browser_bubble")
             ) {
@@ -173,7 +194,7 @@ fun FloatingBrowserWindow(
             Surface(
                 shape = RoundedCornerShape(10.dp),
                 color = MaterialTheme.colorScheme.background,
-                shadowElevation = 10.dp,
+                shadowElevation = 4.dp,
                 modifier = Modifier
                     .offset {
                         IntOffset(
@@ -202,15 +223,18 @@ fun FloatingBrowserWindow(
                                 .fillMaxWidth()
                                 .heightIn(min = 42.dp)
                                 .background(extras.acrylicSurface)
-                                .pointerInput(containerW, containerH, wDp, hDp) {
-                                    detectDragGestures { change, dragAmount ->
-                                        change.consume()
-                                        val dxDp = with(density) { dragAmount.x.toDp().value }
-                                        val dyDp = with(density) { dragAmount.y.toDp().value }
-                                        xDp = (xDp + dxDp).coerceIn(4f, (containerW - wDp - 4f).coerceAtLeast(4f))
-                                        yDp = (yDp + dyDp).coerceIn(4f, (containerH - hDp - 4f).coerceAtLeast(4f))
-                                        onBoundsChange(null, null, xDp, yDp)
-                                    }
+                                .pointerInput(tab.id) {
+                                    detectDragGestures(
+                                        onDragEnd = { currentOnBoundsChange(null, null, xDp, yDp) },
+                                        onDragCancel = { currentOnBoundsChange(null, null, xDp, yDp) },
+                                        onDrag = { change, dragAmount ->
+                                            change.consume()
+                                            val dxDp = with(density) { dragAmount.x.toDp().value }
+                                            val dyDp = with(density) { dragAmount.y.toDp().value }
+                                            xDp = (xDp + dxDp).coerceIn(4f, (currentContainerW - wDp - 4f).coerceAtLeast(4f))
+                                            yDp = (yDp + dyDp).coerceIn(4f, (currentContainerH - hDp - 4f).coerceAtLeast(4f))
+                                        }
+                                    )
                                 }
                                 .padding(start = 4.dp, end = 2.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -382,20 +406,25 @@ fun FloatingBrowserWindow(
                                 else extras.acrylicSurface.copy(alpha = 0.88f)
                             )
                             .semantics { contentDescription = "Tarik sudut untuk mengubah ukuran jendela mengambang" }
-                            .pointerInput(containerW, containerH, xDp, yDp) {
+                            .pointerInput(tab.id) {
                                 detectDragGestures(
                                     onDragStart = { isResizing = true },
-                                    onDragEnd = { isResizing = false },
-                                    onDragCancel = { isResizing = false },
+                                    onDragEnd = {
+                                        isResizing = false
+                                        currentOnBoundsChange(wDp, hDp, null, null)
+                                    },
+                                    onDragCancel = {
+                                        isResizing = false
+                                        currentOnBoundsChange(wDp, hDp, null, null)
+                                    },
                                     onDrag = { change, dragAmount ->
                                         change.consume()
                                         val dxDp = with(density) { dragAmount.x.toDp().value }
                                         val dyDp = with(density) { dragAmount.y.toDp().value }
-                                        val nextMaxW = (containerW - xDp - 4f).coerceAtLeast(minW)
-                                        val nextMaxH = (containerH - yDp - 4f).coerceAtLeast(minH)
-                                        wDp = (wDp + dxDp).coerceIn(minW, nextMaxW)
-                                        hDp = (hDp + dyDp).coerceIn(minH, nextMaxH)
-                                        onBoundsChange(wDp, hDp, null, null)
+                                        val nextMaxW = (currentContainerW - xDp - 4f).coerceAtLeast(currentMinW)
+                                        val nextMaxH = (currentContainerH - yDp - 4f).coerceAtLeast(currentMinH)
+                                        wDp = (wDp + dxDp).coerceIn(currentMinW, nextMaxW)
+                                        hDp = (hDp + dyDp).coerceIn(currentMinH, nextMaxH)
                                     }
                                 )
                             }

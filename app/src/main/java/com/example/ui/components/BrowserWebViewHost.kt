@@ -3,11 +3,13 @@ package com.example.ui.components
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.graphics.Rect
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.os.Message
+import android.os.SystemClock
 import android.view.ActionMode
 import android.view.Menu
 import android.view.MenuItem
@@ -29,10 +31,10 @@ import android.webkit.WebViewClient
 import android.webkit.WebViewDatabase
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.key
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
+import kotlin.math.abs
 import com.example.data.local.PrivacySettings
 import com.example.data.local.UserAgentPreset
 import com.example.data.local.UserScriptEntry
@@ -132,28 +134,60 @@ class WebViewPool(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
+            // Opaque theme-matched background prevents stale-frame ghosting during resize/animations
+            setBackgroundColor(
+                if (tab.isIncognito || currentSettings.forceDarkWeb) Color.rgb(20, 20, 20)
+                else Color.WHITE
+            )
 
-            setOnScrollChangeListener { _, _, scrollY, _, oldScrollY ->
-                val dy = scrollY - oldScrollY
-                if (scrollY <= 36) {
-                    onScrollDirection(tab.id, false, true)
-                } else if (dy > 18 && scrollY > 72) {
-                    onScrollDirection(tab.id, true, false)
-                } else if (dy < -18) {
-                    onScrollDirection(tab.id, false, false)
+            // Guard scroll direction callbacks against synthetic layout-resize/reflow feedback loops
+            var lastHeight = 0
+            var lastHeightChangeMs = 0L
+            var userDragging = false
+            var lastTouchEndMs = 0L
+            var lastReportedPull = 0f
+
+            addOnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
+                val newH = bottom - top
+                val oldH = oldBottom - oldTop
+                if (oldH > 0 && newH != oldH && abs(newH - oldH) > 4) {
+                    lastHeight = newH
+                    lastHeightChangeMs = SystemClock.uptimeMillis()
+                } else if (lastHeight == 0 && newH > 0) {
+                    lastHeight = newH
                 }
             }
 
-            // Native pull-to-refresh only when scrolled to top (zero extra dependencies)
-            val triggerPx = 110f * context.resources.displayMetrics.density
+            setOnScrollChangeListener { _, _, scrollY, _, oldScrollY ->
+                val now = SystemClock.uptimeMillis()
+                if (now - lastHeightChangeMs < 500L) return@setOnScrollChangeListener
+                val dy = scrollY - oldScrollY
+                if (scrollY <= 36) {
+                    onScrollDirection(tab.id, false, true)
+                } else if (userDragging || (now - lastTouchEndMs < 900L)) {
+                    if (dy > 32 && scrollY > 140) {
+                        onScrollDirection(tab.id, true, false)
+                    } else if (dy < -32) {
+                        onScrollDirection(tab.id, false, false)
+                    }
+                }
+            }
+
+            // Native pull-to-refresh only when truly at top (zero inner-scroll hijacking)
+            val density = context.resources.displayMetrics.density
+            val startPullPx = 48f * density
+            val triggerPx = 120f * density
             var startY = 0f
+            var startX = 0f
             var pulling = false
             var pullRatio = 0f
             setOnTouchListener { v, event ->
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
-                        if (v.scrollY == 0) {
+                        userDragging = true
+                        if (!v.canScrollVertically(-1) && event.pointerCount == 1) {
                             startY = event.rawY
+                            startX = event.rawX
                             pulling = true
                             pullRatio = 0f
                         } else {
@@ -161,34 +195,56 @@ class WebViewPool(
                         }
                         false
                     }
-                    MotionEvent.ACTION_MOVE -> {
-                        if (!pulling) return@setOnTouchListener false
-                        if (v.scrollY > 0) {
-                            pulling = false
+                    MotionEvent.ACTION_POINTER_DOWN -> {
+                        // Never hijack multi-touch pinch-to-zoom gestures
+                        if (pullRatio > 0f) {
                             pullRatio = 0f
+                            lastReportedPull = 0f
                             onPullProgress(0f)
+                        }
+                        pulling = false
+                        false
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        if (!pulling || event.pointerCount > 1) return@setOnTouchListener false
+                        if (v.canScrollVertically(-1)) {
+                            pulling = false
+                            if (pullRatio > 0f) {
+                                pullRatio = 0f
+                                lastReportedPull = 0f
+                                onPullProgress(0f)
+                            }
                             return@setOnTouchListener false
                         }
                         val dy = event.rawY - startY
-                        if (dy <= 0f) {
+                        val dx = abs(event.rawX - startX)
+                        if (dy <= 0f || dx > dy * 0.8f) {
                             if (pullRatio > 0f) {
                                 pullRatio = 0f
+                                lastReportedPull = 0f
                                 onPullProgress(0f)
                             }
+                            if (dx > startPullPx) pulling = false
                             false
-                        } else if (dy > 28f * context.resources.displayMetrics.density) {
-                            pullRatio = (dy / triggerPx).coerceIn(0f, 1.25f)
-                            onPullProgress(pullRatio)
+                        } else if (dy > startPullPx) {
+                            pullRatio = ((dy - startPullPx) / triggerPx).coerceIn(0f, 1.25f)
+                            if (abs(pullRatio - lastReportedPull) >= 0.04f || pullRatio >= 1f) {
+                                lastReportedPull = pullRatio
+                                onPullProgress(pullRatio)
+                            }
                             true
                         } else {
                             false
                         }
                     }
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                        if (pulling && pullRatio >= 1f) {
+                        userDragging = false
+                        lastTouchEndMs = SystemClock.uptimeMillis()
+                        if (pulling && pullRatio >= 1f && event.actionMasked == MotionEvent.ACTION_UP) {
                             onPullRefresh(tab.id)
                         }
-                        if (pullRatio > 0f) {
+                        if (pullRatio > 0f || lastReportedPull > 0f) {
+                            lastReportedPull = 0f
                             onPullProgress(0f)
                         }
                         pulling = false
@@ -647,7 +703,9 @@ class WebViewPool(
 
     fun applyForceDark(enabled: Boolean) {
         val script = if (enabled) WebScripts.FORCE_DARK_ENABLE_JS else WebScripts.FORCE_DARK_DISABLE_JS
+        val bg = if (enabled) Color.rgb(20, 20, 20) else Color.WHITE
         webViews.values.forEach { wv ->
+            wv.setBackgroundColor(bg)
             wv.evaluateJavascript(script, null)
         }
     }
@@ -721,24 +779,26 @@ fun BrowserWebViewSurface(
     pool: WebViewPool,
     modifier: Modifier = Modifier
 ) {
-    val webView = remember(tab.id) { pool.getOrCreate(tab) }
-    DisposableEffect(tab.id) {
-        onDispose {
-            (webView.parent as? ViewGroup)?.removeView(webView)
-        }
+    key(tab.id) {
+        AndroidView(
+            factory = {
+                val wv = pool.getOrCreate(tab)
+                (wv.parent as? ViewGroup)?.removeView(wv)
+                wv.tag = tab.id
+                wv.onResume()
+                wv
+            },
+            update = { view ->
+                if (view.tag != tab.id) {
+                    view.tag = tab.id
+                }
+            },
+            onRelease = { view ->
+                (view.parent as? ViewGroup)?.removeView(view)
+            },
+            modifier = modifier.fillMaxSize()
+        )
     }
-    AndroidView(
-        factory = {
-            (webView.parent as? ViewGroup)?.removeView(webView)
-            pool.getOrCreate(tab)
-        },
-        update = { view ->
-            if (view.tag != tab.id) {
-                view.tag = tab.id
-            }
-        },
-        modifier = modifier.fillMaxSize()
-    )
 }
 
 private const val MENU_ID_SEARCH_SELECTED = 9001

@@ -60,6 +60,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -95,6 +96,7 @@ fun OmniboxBottomBar(
 ) {
     val extras = LocalPerisaiExtras.current
     val haptic = LocalHapticFeedback.current
+    val swipeThresholdPx = with(LocalDensity.current) { 52.dp.toPx() }
     val isHttps = UrlSafety.isHttps(tab.url)
     val hostText = if (tab.isNewTab) {
         "Cari di ${searchEngine.label}"
@@ -195,7 +197,7 @@ fun OmniboxBottomBar(
                                         },
                                         onHorizontalDrag = { _, dragAmount ->
                                             totalDrag += dragAmount
-                                            if (!triggered && kotlin.math.abs(totalDrag) > 72f) {
+                                            if (!triggered && kotlin.math.abs(totalDrag) > swipeThresholdPx) {
                                                 triggered = true
                                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                 onSwipeTab(totalDrag < 0f)

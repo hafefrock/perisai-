@@ -310,6 +310,7 @@ private fun PerisaiBrowserApp(
     val coroutineScope = rememberCoroutineScope()
     val activity = remember(context) { context.findActivity() }
     var isToolbarCollapsed by remember { mutableStateOf(false) }
+    val lastToolbarToggleMs = remember { longArrayOf(0L) }
     var pullProgress by remember { mutableFloatStateOf(0f) }
     var customVideoView by remember { mutableStateOf<View?>(null) }
     var customVideoCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
@@ -709,8 +710,19 @@ private fun PerisaiBrowserApp(
             },
             onScrollDirection = { tabId, scrollingDown, atTop ->
                 val current = viewModel.uiState.value
-                if (tabId == current.activeTab.id && !current.activeTab.isNewTab && current.privacySettings.autoHideToolbarOnScroll) {
-                    isToolbarCollapsed = if (atTop) false else scrollingDown
+                if (tabId == current.activeTab.id &&
+                    !current.activeTab.isNewTab &&
+                    current.splitPartnerTabId == null &&
+                    current.privacySettings.autoHideToolbarOnScroll
+                ) {
+                    val target = if (atTop) false else scrollingDown
+                    if (target != isToolbarCollapsed) {
+                        val now = android.os.SystemClock.uptimeMillis()
+                        if (atTop || now - lastToolbarToggleMs[0] >= 550L) {
+                            lastToolbarToggleMs[0] = now
+                            isToolbarCollapsed = target
+                        }
+                    }
                 }
             },
             onDownloadRequested = { payload ->
@@ -751,11 +763,20 @@ private fun PerisaiBrowserApp(
                 launched
             },
             onPullProgress = { progress ->
-                pullProgress = progress
+                val current = viewModel.uiState.value
+                pullProgress = if (current.splitPartnerTabId == null && current.floatingTabId == null) {
+                    progress
+                } else {
+                    0f
+                }
             },
             onPullRefresh = { _ ->
+                val current = viewModel.uiState.value
                 pullProgress = 0f
-                if (!viewModel.uiState.value.activeTab.isLoading) {
+                if (current.splitPartnerTabId == null &&
+                    current.floatingTabId == null &&
+                    !current.activeTab.isLoading
+                ) {
                     viewModel.reloadOrStop()
                 }
             },

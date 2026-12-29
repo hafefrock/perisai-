@@ -243,6 +243,7 @@ class FloatingWindowService : Service() {
 
         // Embedded lightweight hardened WebView
         val wv = WebView(this).apply {
+            setBackgroundColor(Color.parseColor("#111318"))
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = !isIncognito
             settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
