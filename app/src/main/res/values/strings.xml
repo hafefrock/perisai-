@@ -1,0 +1,22 @@
+<resources>
+    <string name="app_name">Perisai</string>
+    <string name="tagline">Browser Cepat, Bersih &amp; Privat</string>
+    <string name="omnibox_hint">Cari atau ketik alamat situs…</string>
+    <string name="incognito_badge">Incognito</string>
+    <string name="incognito_banner_title">Mode Incognito Aktif</string>
+    <string name="incognito_banner_desc">Riwayat, cookie, dan cache otomatis dihapus saat tab ditutup atau keluar aplikasi.</string>
+    <string name="adblock_shield">Perisai Iklan</string>
+    <string name="blocked_ads">Iklan Diblokir</string>
+    <string name="blocked_trackers">Pelacak Diblokir</string>
+    <string name="wipe_incognito">Hapus Sesi</string>
+    <string name="wipe_incognito_done">Sesi Incognito &amp; riwayat sementara telah dihapus</string>
+    <string name="bookmarks">Markah</string>
+    <string name="history">Riwayat</string>
+    <string name="tabs">Tab</string>
+    <string name="settings">Pengaturan</string>
+    <string name="shortcut_incognito">Incognito</string>
+    <string name="shortcut_new_tab">Tab Baru</string>
+    <string name="shortcut_downloads">Unduhan</string>
+    <string name="keep_alive_channel_name">Layanan Latar Belakang</string>
+    <string name="keep_alive_notif_title">Perisai Aktif</string>
+</resources>

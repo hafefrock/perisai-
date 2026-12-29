@@ -1,0 +1,659 @@
+package com.example.ui.components
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Rect
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.os.Message
+import android.view.ActionMode
+import android.view.Menu
+import android.view.MenuItem
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.CookieManager
+import android.webkit.GeolocationPermissions
+import android.webkit.PermissionRequest
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebStorage
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.webkit.WebViewDatabase
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.viewinterop.AndroidView
+import com.example.data.local.PrivacySettings
+import com.example.data.local.UserAgentPreset
+import com.example.engine.AdBlockEngine
+import com.example.engine.BlockCategory
+import com.example.engine.PERISAI_NEWTAB_URL
+import com.example.engine.UrlSafety
+import com.example.engine.WebScripts
+import com.example.ui.BrowserTab
+import com.example.ui.DownloadRequestPayload
+import com.example.ui.LongPressContext
+import org.json.JSONTokener
+
+private val GPC_HEADERS: Map<String, String> = mapOf(
+    "Sec-GPC" to "1",
+    "DNT" to "1"
+)
+
+/**
+ * Holds live WebView instances keyed by tab id so switching tabs preserves scroll position
+ * and page state, while incognito tabs can be shredded cleanly on close or exit.
+ */
+class WebViewPool(
+    private val context: Context,
+    private val adBlockEngine: AdBlockEngine,
+    private val getSettings: () -> PrivacySettings,
+    private val onPageStarted: (tabId: String, url: String, canGoBack: Boolean, canGoForward: Boolean) -> Unit,
+    private val onPageFinished: (tabId: String, url: String, title: String?, canGoBack: Boolean, canGoForward: Boolean) -> Unit,
+    private val onProgress: (tabId: String, progress: Int) -> Unit,
+    private val onTitle: (tabId: String, title: String) -> Unit,
+    private val onResourceBlocked: (tabId: String, host: String, category: BlockCategory) -> Unit,
+    private val onUnsafeSchemeBlocked: (scheme: String) -> Unit,
+    private val onScrollDirection: (tabId: String, scrollingDown: Boolean, atTop: Boolean) -> Unit,
+    private val onDownloadRequested: (DownloadRequestPayload) -> Unit,
+    private val onReaderExtracted: (String?) -> Unit,
+    private val onLongPress: (LongPressContext) -> Unit,
+    private val onShowCustomView: (View, WebChromeClient.CustomViewCallback) -> Unit,
+    private val onHideCustomView: () -> Unit,
+    private val onShowFileChooser: (ValueCallback<Array<Uri>>, WebChromeClient.FileChooserParams) -> Boolean,
+    private val onPullProgress: (Float) -> Unit,
+    private val onPullRefresh: (tabId: String) -> Unit,
+    private val onSearchSelectedText: (text: String, isIncognito: Boolean) -> Unit,
+    private val onPermissionRequest: (request: PermissionRequest, isIncognito: Boolean) -> Unit,
+    private val onGeolocationPrompt: (origin: String, callback: GeolocationPermissions.Callback, isIncognito: Boolean) -> Unit
+) {
+    private val webViews = mutableMapOf<String, WebView>()
+    private val defaultUserAgent: String by lazy { WebSettings.getDefaultUserAgent(context) }
+    private val pageHosts = mutableMapOf<String, String>()
+
+    @SuppressLint("SetJavaScriptEnabled")
+    fun getOrCreate(tab: BrowserTab): WebView {
+        val existing = webViews[tab.id]
+        val currentSettings = getSettings()
+        if (existing != null) {
+            applyDynamicSettings(existing, tab, currentSettings)
+            return existing
+        }
+
+        val webView = PerisaiWebView(context) { selected ->
+            onSearchSelectedText(selected, tab.isIncognito)
+        }.apply {
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+
+            setOnScrollChangeListener { _, _, scrollY, _, oldScrollY ->
+                val dy = scrollY - oldScrollY
+                if (scrollY <= 36) {
+                    onScrollDirection(tab.id, false, true)
+                } else if (dy > 18 && scrollY > 72) {
+                    onScrollDirection(tab.id, true, false)
+                } else if (dy < -18) {
+                    onScrollDirection(tab.id, false, false)
+                }
+            }
+
+            // Native pull-to-refresh only when scrolled to top (zero extra dependencies)
+            val triggerPx = 110f * context.resources.displayMetrics.density
+            var startY = 0f
+            var pulling = false
+            var pullRatio = 0f
+            setOnTouchListener { v, event ->
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        if (v.scrollY == 0) {
+                            startY = event.rawY
+                            pulling = true
+                            pullRatio = 0f
+                        } else {
+                            pulling = false
+                        }
+                        false
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        if (!pulling) return@setOnTouchListener false
+                        if (v.scrollY > 0) {
+                            pulling = false
+                            pullRatio = 0f
+                            onPullProgress(0f)
+                            return@setOnTouchListener false
+                        }
+                        val dy = event.rawY - startY
+                        if (dy <= 0f) {
+                            if (pullRatio > 0f) {
+                                pullRatio = 0f
+                                onPullProgress(0f)
+                            }
+                            false
+                        } else if (dy > 28f * context.resources.displayMetrics.density) {
+                            pullRatio = (dy / triggerPx).coerceIn(0f, 1.25f)
+                            onPullProgress(pullRatio)
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        if (pulling && pullRatio >= 1f) {
+                            onPullRefresh(tab.id)
+                        }
+                        if (pullRatio > 0f) {
+                            onPullProgress(0f)
+                        }
+                        pulling = false
+                        pullRatio = 0f
+                        false
+                    }
+                    else -> false
+                }
+            }
+
+            // Long-press context menu for links and images
+            setOnLongClickListener { v ->
+                val wv = v as? WebView ?: return@setOnLongClickListener false
+                val hit = wv.hitTestResult
+                when (hit.type) {
+                    WebView.HitTestResult.SRC_ANCHOR_TYPE -> {
+                        val url = hit.extra?.takeIf { UrlSafety.isSafeWebUrl(it) } ?: return@setOnLongClickListener false
+                        onLongPress(LongPressContext(linkUrl = url, isIncognito = tab.isIncognito))
+                        true
+                    }
+                    WebView.HitTestResult.IMAGE_TYPE -> {
+                        val imgUrl = hit.extra?.takeIf { UrlSafety.isSafeWebUrl(it) } ?: return@setOnLongClickListener false
+                        onLongPress(LongPressContext(imageUrl = imgUrl, isIncognito = tab.isIncognito))
+                        true
+                    }
+                    WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE -> {
+                        val imgUrl = hit.extra?.takeIf { UrlSafety.isSafeWebUrl(it) }
+                        val handler = Handler(Looper.getMainLooper()) { msg ->
+                            val linkUrl = msg.data?.getString("url")?.takeIf { UrlSafety.isSafeWebUrl(it) }
+                            onLongPress(
+                                LongPressContext(
+                                    linkUrl = linkUrl,
+                                    imageUrl = imgUrl,
+                                    isIncognito = tab.isIncognito
+                                )
+                            )
+                            true
+                        }
+                        val message = Message.obtain(handler)
+                        wv.requestFocusNodeHref(message)
+                        true
+                    }
+                    else -> false
+                }
+            }
+
+            settings.apply {
+                javaScriptEnabled = true
+                domStorageEnabled = true
+                databaseEnabled = !tab.isIncognito
+                loadWithOverviewMode = true
+                useWideViewPort = true
+                builtInZoomControls = true
+                displayZoomControls = false
+                setSupportZoom(true)
+                // Harden WebView against local file/content injection & pop-up ad abuse
+                allowFileAccess = false
+                allowContentAccess = false
+                javaScriptCanOpenWindowsAutomatically = !currentSettings.blockPopupsEnabled
+                setSupportMultipleWindows(false)
+                mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                cacheMode = if (tab.isIncognito) {
+                    WebSettings.LOAD_NO_CACHE
+                } else {
+                    WebSettings.LOAD_DEFAULT
+                }
+                userAgentString = resolveUserAgent(tab, currentSettings)
+            }
+
+            val cookieManager = CookieManager.getInstance()
+            cookieManager.setAcceptCookie(true)
+            cookieManager.setAcceptThirdPartyCookies(
+                this,
+                !currentSettings.blockThirdPartyCookies && !tab.isIncognito
+            )
+
+            webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                    val uri = request?.url ?: return false
+                    val scheme = uri.scheme?.lowercase().orEmpty()
+                    if (scheme != "http" && scheme != "https") {
+                        onUnsafeSchemeBlocked(scheme.ifBlank { "unknown" })
+                        return true
+                    }
+                    if (this@WebViewPool.getSettings().httpsOnlyEnabled && scheme == "http" && request.isForMainFrame) {
+                        val upgraded = uri.buildUpon().scheme("https").build().toString()
+                        val headers = gpcHeaders(this@WebViewPool.getSettings())
+                        if (headers.isNotEmpty()) view?.loadUrl(upgraded, headers) else view?.loadUrl(upgraded)
+                        return true
+                    }
+                    return false
+                }
+
+                override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                    val privacy = this@WebViewPool.getSettings()
+                    if (!privacy.adBlockEnabled) return null
+                    val reqUrl = request?.url ?: return null
+                    val pageHost = pageHosts[tab.id]
+                    val result = adBlockEngine.evaluateRequest(reqUrl, pageHost)
+                    if (result != BlockCategory.ALLOWED) {
+                        val host = reqUrl.host.orEmpty().removePrefix("www.")
+                        view?.post { onResourceBlocked(tab.id, host, result) }
+                        return adBlockEngine.emptyBlockedResponse()
+                    }
+                    return null
+                }
+
+                override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                    val safeUrl = url.orEmpty()
+                    pageHosts[tab.id] = UrlSafety.extractHost(safeUrl)
+                    if (this@WebViewPool.getSettings().gpcEnabled) {
+                        view?.evaluateJavascript(WebScripts.GPC_ENABLE_JS, null)
+                    }
+                    onPageStarted(
+                        tab.id,
+                        safeUrl,
+                        view?.canGoBack() == true,
+                        view?.canGoForward() == true
+                    )
+                }
+
+                override fun onPageFinished(view: WebView?, url: String?) {
+                    val safeUrl = url.orEmpty()
+                    val host = UrlSafety.extractHost(safeUrl)
+                    pageHosts[tab.id] = host
+                    val privacy = this@WebViewPool.getSettings()
+                    if (privacy.gpcEnabled) {
+                        view?.evaluateJavascript(WebScripts.GPC_ENABLE_JS, null)
+                    }
+                    if (privacy.adBlockEnabled && privacy.cosmeticFilterEnabled && !adBlockEngine.isSiteAllowlisted(host)) {
+                        view?.evaluateJavascript(AdBlockEngine.COSMETIC_FILTER_JS, null)
+                    }
+                    if (privacy.forceDarkWeb) {
+                        view?.evaluateJavascript(WebScripts.FORCE_DARK_ENABLE_JS, null)
+                    }
+                    onPageFinished(
+                        tab.id,
+                        safeUrl,
+                        view?.title,
+                        view?.canGoBack() == true,
+                        view?.canGoForward() == true
+                    )
+                }
+            }
+
+            webChromeClient = object : WebChromeClient() {
+                override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                    onProgress(tab.id, newProgress)
+                }
+
+                override fun onReceivedTitle(view: WebView?, title: String?) {
+                    if (!title.isNullOrBlank()) {
+                        onTitle(tab.id, title)
+                    }
+                }
+
+                override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+                    if (view != null && callback != null) {
+                        onShowCustomView(view, callback)
+                    }
+                }
+
+                override fun onHideCustomView() {
+                    onHideCustomView()
+                }
+
+                override fun onShowFileChooser(
+                    webView: WebView?,
+                    filePathCallback: ValueCallback<Array<Uri>>?,
+                    fileChooserParams: FileChooserParams?
+                ): Boolean {
+                    if (filePathCallback == null || fileChooserParams == null) return false
+                    return onShowFileChooser(filePathCallback, fileChooserParams)
+                }
+
+                override fun onPermissionRequest(request: PermissionRequest?) {
+                    if (request == null) return
+                    val supported = request.resources.filter {
+                        it == PermissionRequest.RESOURCE_VIDEO_CAPTURE ||
+                            it == PermissionRequest.RESOURCE_AUDIO_CAPTURE
+                    }
+                    if (supported.isEmpty()) {
+                        request.deny()
+                        return
+                    }
+                    onPermissionRequest(request, tab.isIncognito)
+                }
+
+                override fun onGeolocationPermissionsShowPrompt(
+                    origin: String?,
+                    callback: GeolocationPermissions.Callback?
+                ) {
+                    if (origin.isNullOrBlank() || callback == null) {
+                        callback?.invoke(origin, false, false)
+                        return
+                    }
+                    onGeolocationPrompt(origin, callback, tab.isIncognito)
+                }
+            }
+
+            setDownloadListener { url, userAgent, contentDisposition, mimeType, contentLength ->
+                onDownloadRequested(
+                    DownloadRequestPayload(
+                        url = url.orEmpty(),
+                        userAgent = userAgent.orEmpty(),
+                        contentDisposition = contentDisposition.orEmpty(),
+                        mimeType = mimeType.orEmpty(),
+                        contentLength = contentLength,
+                        isIncognito = tab.isIncognito
+                    )
+                )
+            }
+        }
+
+        if (tab.url != PERISAI_NEWTAB_URL && UrlSafety.isSafeWebUrl(tab.url)) {
+            pageHosts[tab.id] = UrlSafety.extractHost(tab.url)
+            val headers = gpcHeaders(currentSettings)
+            if (headers.isNotEmpty()) webView.loadUrl(tab.url, headers) else webView.loadUrl(tab.url)
+        }
+
+        webViews[tab.id] = webView
+        return webView
+    }
+
+    private fun resolveUserAgent(tab: BrowserTab, settings: PrivacySettings): String {
+        val host = UrlSafety.extractHost(tab.url)
+        val useDesktop = tab.isDesktopMode || (!tab.isIncognito && host in settings.desktopHosts)
+        val preset = settings.userAgentPreset
+        return when {
+            useDesktop -> {
+                if (preset.isDesktop && preset.userAgent != null) preset.userAgent
+                else UserAgentPreset.DESKTOP_LINUX.userAgent ?: defaultUserAgent
+            }
+            preset.userAgent != null -> preset.userAgent
+            else -> defaultUserAgent
+        }
+    }
+
+    private fun gpcHeaders(settings: PrivacySettings): Map<String, String> =
+        if (settings.gpcEnabled) GPC_HEADERS else emptyMap()
+
+    private fun applyDynamicSettings(webView: WebView, tab: BrowserTab, settings: PrivacySettings) {
+        webView.settings.javaScriptCanOpenWindowsAutomatically = !settings.blockPopupsEnabled
+        webView.settings.cacheMode = if (tab.isIncognito) WebSettings.LOAD_NO_CACHE else WebSettings.LOAD_DEFAULT
+        val targetUa = resolveUserAgent(tab, settings)
+        if (webView.settings.userAgentString != targetUa) {
+            webView.settings.userAgentString = targetUa
+        }
+        CookieManager.getInstance()
+            .setAcceptThirdPartyCookies(webView, !settings.blockThirdPartyCookies && !tab.isIncognito)
+    }
+
+    fun clearSiteData(tabId: String, url: String) {
+        val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return
+        val scheme = uri.scheme?.lowercase() ?: return
+        val host = uri.host?.lowercase()?.removePrefix("www.") ?: return
+        if (scheme != "http" && scheme != "https") return
+
+        val origin = buildString {
+            append(scheme).append("://").append(uri.host)
+            if (uri.port != -1) append(":").append(uri.port)
+        }
+        runCatching { WebStorage.getInstance().deleteOrigin(origin) }
+
+        val cookieManager = CookieManager.getInstance()
+        val rawCookies = buildSet {
+            cookieManager.getCookie(url)?.let { add(it) }
+            cookieManager.getCookie("https://$host")?.let { add(it) }
+            cookieManager.getCookie("http://$host")?.let { add(it) }
+            cookieManager.getCookie("https://www.$host")?.let { add(it) }
+        }
+        rawCookies.forEach { cookieHeader ->
+            cookieHeader.split(";").forEach { part ->
+                val name = part.substringBefore("=").trim()
+                if (name.isNotEmpty()) {
+                    val expire = "$name=; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/"
+                    cookieManager.setCookie("https://$host", expire)
+                    cookieManager.setCookie("http://$host", expire)
+                    cookieManager.setCookie("https://.$host", "$expire; Domain=.$host")
+                    cookieManager.setCookie("https://www.$host", expire)
+                }
+            }
+        }
+        cookieManager.flush()
+        webViews[tabId]?.reload()
+    }
+
+    fun loadUrl(tabId: String, url: String) {
+        if (!UrlSafety.isSafeWebUrl(url) || url == PERISAI_NEWTAB_URL) return
+        pageHosts[tabId] = UrlSafety.extractHost(url)
+        val headers = gpcHeaders(getSettings())
+        val wv = webViews[tabId] ?: return
+        if (headers.isNotEmpty()) wv.loadUrl(url, headers) else wv.loadUrl(url)
+    }
+
+    fun goBack(tabId: String) {
+        webViews[tabId]?.takeIf { it.canGoBack() }?.goBack()
+    }
+
+    fun goForward(tabId: String) {
+        webViews[tabId]?.takeIf { it.canGoForward() }?.goForward()
+    }
+
+    fun reload(tabId: String) {
+        val wv = webViews[tabId] ?: return
+        val headers = gpcHeaders(getSettings())
+        val currentUrl = wv.url
+        if (headers.isNotEmpty() && !currentUrl.isNullOrBlank() && UrlSafety.isSafeWebUrl(currentUrl) && currentUrl != PERISAI_NEWTAB_URL) {
+            wv.loadUrl(currentUrl, headers)
+        } else {
+            wv.reload()
+        }
+    }
+
+    fun stop(tabId: String) {
+        webViews[tabId]?.stopLoading()
+    }
+
+    fun findAll(tabId: String, query: String) {
+        webViews[tabId]?.findAllAsync(query)
+    }
+
+    fun findNext(tabId: String, forward: Boolean) {
+        webViews[tabId]?.findNext(forward)
+    }
+
+    fun clearFind(tabId: String) {
+        webViews[tabId]?.clearMatches()
+    }
+
+    fun extractReader(tabId: String) {
+        val wv = webViews[tabId] ?: run {
+            onReaderExtracted(null)
+            return
+        }
+        wv.evaluateJavascript(WebScripts.READER_MODE_EXTRACT_JS) { raw ->
+            val decoded = runCatching {
+                if (raw.isNullOrBlank() || raw == "null") null
+                else JSONTokener(raw).nextValue()?.toString()
+            }.getOrNull()
+            onReaderExtracted(decoded)
+        }
+    }
+
+    fun applyForceDark(enabled: Boolean) {
+        val script = if (enabled) WebScripts.FORCE_DARK_ENABLE_JS else WebScripts.FORCE_DARK_DISABLE_JS
+        webViews.values.forEach { wv ->
+            wv.evaluateJavascript(script, null)
+        }
+    }
+
+    fun destroyTab(tabId: String) {
+        pageHosts.remove(tabId)
+        webViews.remove(tabId)?.let { wv ->
+            (wv.parent as? ViewGroup)?.removeView(wv)
+            wv.stopLoading()
+            wv.destroy()
+        }
+    }
+
+    /**
+     * Thoroughly wipes incognito tab WebViews, history, cache, form data, cookies, and web storage.
+     */
+    fun wipeIncognitoData(tabIds: List<String>) {
+        tabIds.forEach { tabId ->
+            pageHosts.remove(tabId)
+            webViews.remove(tabId)?.let { wv ->
+                (wv.parent as? ViewGroup)?.removeView(wv)
+                wv.stopLoading()
+                wv.clearHistory()
+                wv.clearCache(true)
+                wv.clearFormData()
+                wv.clearSslPreferences()
+                wv.loadUrl("about:blank")
+                wv.destroy()
+            }
+        }
+        CookieManager.getInstance().apply {
+            removeAllCookies(null)
+            flush()
+        }
+        WebStorage.getInstance().deleteAllData()
+        runCatching {
+            val db = WebViewDatabase.getInstance(context)
+            db.clearHttpAuthUsernamePassword()
+            @Suppress("DEPRECATION")
+            db.clearFormData()
+        }
+    }
+
+    fun destroyAll() {
+        val ids = webViews.keys.toList()
+        ids.forEach { destroyTab(it) }
+    }
+}
+
+@Composable
+fun BrowserWebViewSurface(
+    tab: BrowserTab,
+    pool: WebViewPool,
+    modifier: Modifier = Modifier
+) {
+    val webView = remember(tab.id) { pool.getOrCreate(tab) }
+    DisposableEffect(tab.id) {
+        onDispose {
+            (webView.parent as? ViewGroup)?.removeView(webView)
+        }
+    }
+    AndroidView(
+        factory = {
+            (webView.parent as? ViewGroup)?.removeView(webView)
+            pool.getOrCreate(tab)
+        },
+        update = { view ->
+            if (view.tag != tab.id) {
+                view.tag = tab.id
+            }
+        },
+        modifier = modifier.fillMaxSize()
+    )
+}
+
+private const val MENU_ID_SEARCH_SELECTED = 9001
+
+@SuppressLint("ViewConstructor")
+private class PerisaiWebView(
+    context: Context,
+    private val onSearchSelectedText: (String) -> Unit
+) : WebView(context) {
+
+    override fun startActionMode(callback: ActionMode.Callback, type: Int): ActionMode? {
+        return super.startActionMode(wrapCallback(callback), type)
+    }
+
+    override fun startActionMode(callback: ActionMode.Callback): ActionMode? {
+        return super.startActionMode(wrapCallback(callback))
+    }
+
+    private fun wrapCallback(original: ActionMode.Callback): ActionMode.Callback {
+        val handleClick: (ActionMode?, MenuItem?) -> Boolean = { mode, item ->
+            if (item?.itemId == MENU_ID_SEARCH_SELECTED) {
+                evaluateJavascript("window.getSelection ? window.getSelection().toString() : ''") { raw ->
+                    val decoded = runCatching {
+                        if (raw.isNullOrBlank() || raw == "null") ""
+                        else JSONTokener(raw).nextValue()?.toString().orEmpty()
+                    }.getOrDefault("")
+                    if (decoded.isNotBlank()) {
+                        onSearchSelectedText(decoded)
+                    }
+                }
+                mode?.finish()
+                true
+            } else {
+                original.onActionItemClicked(mode, item)
+            }
+        }
+
+        return if (original is ActionMode.Callback2) {
+            object : ActionMode.Callback2() {
+                override fun onCreateActionMode(mode: ActionMode?, menu: Menu?): Boolean {
+                    val created = original.onCreateActionMode(mode, menu)
+                    menu?.add(Menu.NONE, MENU_ID_SEARCH_SELECTED, Menu.FIRST, "Cari di Perisai")
+                    return created
+                }
+
+                override fun onPrepareActionMode(mode: ActionMode?, menu: Menu?): Boolean {
+                    return original.onPrepareActionMode(mode, menu)
+                }
+
+                override fun onActionItemClicked(mode: ActionMode?, item: MenuItem?): Boolean {
+                    return handleClick(mode, item)
+                }
+
+                override fun onDestroyActionMode(mode: ActionMode?) {
+                    original.onDestroyActionMode(mode)
+                }
+
+                override fun onGetContentRect(mode: ActionMode?, view: View?, outRect: Rect?) {
+                    original.onGetContentRect(mode, view, outRect)
+                }
+            }
+        } else {
+            object : ActionMode.Callback {
+                override fun onCreateActionMode(mode: ActionMode?, menu: Menu?): Boolean {
+                    val created = original.onCreateActionMode(mode, menu)
+                    menu?.add(Menu.NONE, MENU_ID_SEARCH_SELECTED, Menu.FIRST, "Cari di Perisai")
+                    return created
+                }
+
+                override fun onPrepareActionMode(mode: ActionMode?, menu: Menu?): Boolean {
+                    return original.onPrepareActionMode(mode, menu)
+                }
+
+                override fun onActionItemClicked(mode: ActionMode?, item: MenuItem?): Boolean {
+                    return handleClick(mode, item)
+                }
+
+                override fun onDestroyActionMode(mode: ActionMode?) {
+                    original.onDestroyActionMode(mode)
+                }
+            }
+        }
+    }
+}

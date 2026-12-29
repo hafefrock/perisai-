@@ -1,0 +1,656 @@
+package com.example.ui.components
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Block
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.DeleteSweep
+import androidx.compose.material.icons.outlined.Public
+import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.data.local.CustomFilterRule
+import com.example.engine.BlockCategory
+import com.example.engine.UrlSafety
+import com.example.ui.BrowserTab
+import com.example.ui.theme.LocalPerisaiExtras
+
+@Composable
+fun TabsSwitcherSheet(
+    tabs: List<BrowserTab>,
+    activeTabId: String,
+    onSelectTab: (String) -> Unit,
+    onCloseTab: (String) -> Unit,
+    onNewNormalTab: () -> Unit,
+    onNewIncognitoTab: () -> Unit,
+    onCloseAllNormal: () -> Unit = {},
+    onWipeAllIncognito: () -> Unit
+) {
+    val extras = LocalPerisaiExtras.current
+    val activeTab = tabs.firstOrNull { it.id == activeTabId }
+    var showIncognito by remember(activeTab?.isIncognito) { mutableStateOf(activeTab?.isIncognito == true) }
+
+    val normalTabs = tabs.filter { !it.isIncognito }
+    val incognitoTabs = tabs.filter { it.isIncognito }
+    val displayed = if (showIncognito) incognitoTabs else normalTabs
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 320.dp, max = 560.dp)
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "Kelola Tab",
+                style = MaterialTheme.typography.headlineMedium,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            if (showIncognito && incognitoTabs.isNotEmpty()) {
+                FilledTonalButton(
+                    onClick = onWipeAllIncognito,
+                    shape = RoundedCornerShape(6.dp),
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = MaterialTheme.colorScheme.error.copy(alpha = 0.14f),
+                        contentColor = MaterialTheme.colorScheme.error
+                    ),
+                    modifier = Modifier.testTag("sheet_wipe_all_incognito")
+                ) {
+                    Icon(Icons.Outlined.DeleteSweep, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Hapus Semua")
+                }
+            } else if (!showIncognito && normalTabs.any { !it.isNewTab }) {
+                FilledTonalButton(
+                    onClick = onCloseAllNormal,
+                    shape = RoundedCornerShape(6.dp),
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = MaterialTheme.colorScheme.error.copy(alpha = 0.12f),
+                        contentColor = MaterialTheme.colorScheme.error
+                    ),
+                    modifier = Modifier.testTag("sheet_close_all_normal")
+                ) {
+                    Icon(Icons.Outlined.DeleteSweep, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Tutup Semua")
+                }
+            }
+        }
+
+        // Windows 11 segmented switcher with active bottom accent indicator
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainer)
+                .border(1.dp, extras.cardBorder, RoundedCornerShape(8.dp))
+                .padding(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            TabGroupSegment(
+                label = "Normal (${normalTabs.size})",
+                selected = !showIncognito,
+                icon = Icons.Outlined.Public,
+                onClick = { showIncognito = false },
+                modifier = Modifier.weight(1f).testTag("tab_segment_normal")
+            )
+            TabGroupSegment(
+                label = "Incognito (${incognitoTabs.size})",
+                selected = showIncognito,
+                icon = Icons.Rounded.VisibilityOff,
+                onClick = { showIncognito = true },
+                modifier = Modifier.weight(1f).testTag("tab_segment_incognito")
+            )
+        }
+
+        if (displayed.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = if (showIncognito) Icons.Rounded.VisibilityOff else Icons.Outlined.Public,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(32.dp)
+                    )
+                    Text(
+                        text = if (showIncognito) "Tidak ada tab Incognito" else "Tidak ada tab",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+        } else {
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(2),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(bottom = 8.dp)
+            ) {
+                items(displayed, key = { it.id }) { tab ->
+                    TabPreviewCard(
+                        tab = tab,
+                        isActive = tab.id == activeTabId,
+                        onClick = { onSelectTab(tab.id) },
+                        onClose = { onCloseTab(tab.id) }
+                    )
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Surface(
+                onClick = onNewNormalTab,
+                shape = RoundedCornerShape(6.dp),
+                color = MaterialTheme.colorScheme.surface,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .border(1.dp, extras.controlBorderStrong, RoundedCornerShape(6.dp))
+                    .testTag("sheet_new_normal_tab")
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Tab Baru", style = MaterialTheme.typography.labelLarge)
+                }
+            }
+            Button(
+                onClick = onNewIncognitoTab,
+                shape = RoundedCornerShape(6.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .testTag("sheet_new_incognito_tab")
+            ) {
+                Icon(Icons.Rounded.VisibilityOff, contentDescription = null, modifier = Modifier.size(17.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Incognito")
+            }
+        }
+    }
+}
+
+@Composable
+private fun TabGroupSegment(
+    label: String,
+    selected: Boolean,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val extras = LocalPerisaiExtras.current
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(6.dp),
+        color = if (selected) MaterialTheme.colorScheme.surface else Color.Transparent,
+        tonalElevation = 0.dp,
+        modifier = modifier
+            .height(48.dp)
+            .then(
+                if (selected) Modifier.border(1.dp, extras.cardBorder, RoundedCornerShape(6.dp))
+                else Modifier
+            )
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Row(
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(horizontal = 8.dp)
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1
+                )
+            }
+            if (selected) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth(0.4f)
+                        .height(2.5.dp)
+                        .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(2.dp))
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TabPreviewCard(
+    tab: BrowserTab,
+    isActive: Boolean,
+    onClick: () -> Unit,
+    onClose: () -> Unit
+) {
+    val extras = LocalPerisaiExtras.current
+    val borderColor = if (isActive) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        extras.cardBorder
+    }
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(8.dp),
+        color = if (tab.isIncognito) Color(0xFF232329) else MaterialTheme.colorScheme.surface,
+        tonalElevation = 0.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(width = if (isActive) 1.5.dp else 1.dp, color = borderColor, shape = RoundedCornerShape(8.dp))
+    ) {
+        Column(
+            modifier = Modifier.padding(start = 10.dp, top = 2.dp, bottom = 10.dp, end = 2.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = if (tab.isIncognito) Icons.Rounded.VisibilityOff else Icons.Outlined.Public,
+                    contentDescription = null,
+                    tint = if (tab.isIncognito) Color(0xFFB4A0FF) else MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(15.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = tab.title,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (tab.isIncognito) Color.White else MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(onClick = onClose) {
+                    Icon(
+                        imageVector = Icons.Outlined.Close,
+                        contentDescription = "Tutup tab",
+                        tint = if (tab.isIncognito) Color(0xFFC2C2CC) else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+
+            Text(
+                text = if (tab.isNewTab) "Halaman Awal" else UrlSafety.displayUrl(tab.url),
+                style = MaterialTheme.typography.labelSmall,
+                color = if (tab.isIncognito) Color(0xFFC2C2CC) else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(end = 8.dp)
+            )
+
+            if (tab.totalBlocked > 0) {
+                Surface(
+                    shape = RoundedCornerShape(4.dp),
+                    color = extras.shieldGreenContainer
+                ) {
+                    Text(
+                        text = "${tab.totalBlocked} diblokir",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = extras.shieldGreen,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun AdBlockShieldSheet(
+    tab: BrowserTab,
+    adBlockEnabled: Boolean,
+    isCurrentSiteAllowlisted: Boolean,
+    totalAdsAllTime: Long,
+    totalTrackersAllTime: Long,
+    customRules: List<CustomFilterRule>,
+    onToggleGlobalAdBlock: (Boolean) -> Unit,
+    onToggleSiteAllowlist: () -> Unit,
+    onAddRule: (domain: String, isAllowlist: Boolean) -> Unit,
+    onDeleteRule: (Long) -> Unit
+) {
+    val extras = LocalPerisaiExtras.current
+    val currentHost = UrlSafety.extractHost(tab.url)
+    var ruleDomainInput by remember { mutableStateOf("") }
+    var addAsAllowlist by remember { mutableStateOf(false) }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(max = 560.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        item {
+            FluentCard {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(extras.shieldGreenContainer),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (adBlockEnabled) Icons.Rounded.Shield else Icons.Outlined.Shield,
+                                contentDescription = null,
+                                tint = extras.shieldGreen,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Column {
+                            Text(
+                                text = "Perisai Iklan",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = if (currentHost.isNotBlank()) currentHost else "Global",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    FluentSwitch(
+                        checked = adBlockEnabled,
+                        onCheckedChange = onToggleGlobalAdBlock,
+                        checkedColor = extras.shieldGreen,
+                        modifier = Modifier.testTag("sheet_adblock_global_switch")
+                    )
+                }
+
+                if (currentHost.isNotBlank() && adBlockEnabled) {
+                    HorizontalDivider(color = extras.dividerSubtle)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 14.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = currentHost,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        FluentSwitch(
+                            checked = !isCurrentSiteAllowlisted,
+                            onCheckedChange = { onToggleSiteAllowlist() },
+                            checkedColor = extras.shieldGreen,
+                            modifier = Modifier.testTag("sheet_site_shield_switch")
+                        )
+                    }
+                }
+            }
+        }
+
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                ShieldMetricBox(
+                    label = "Iklan",
+                    value = tab.adsBlocked.toString(),
+                    accent = extras.shieldGreen,
+                    modifier = Modifier.weight(1f)
+                )
+                ShieldMetricBox(
+                    label = "Pelacak",
+                    value = tab.trackersBlocked.toString(),
+                    accent = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+
+        if (!tab.isIncognito && tab.recentBlockedHosts.isNotEmpty()) {
+            item {
+                Text(
+                    text = "Baru Diblokir",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            item {
+                FluentCard {
+                    tab.recentBlockedHosts.take(8).forEachIndexed { idx, item ->
+                        if (idx > 0) HorizontalDivider(color = extras.dividerSubtle)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Block,
+                                    contentDescription = null,
+                                    tint = if (item.category == BlockCategory.AD) extras.shieldGreen else MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    text = item.host,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Text(
+                                text = if (item.category == BlockCategory.AD) "Iklan" else "Pelacak",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = "Aturan Filter Kustom",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FluentOptionChip(
+                    label = "Blokir Domain",
+                    selected = !addAsAllowlist,
+                    onClick = { addAsAllowlist = false }
+                )
+                FluentOptionChip(
+                    label = "Izinkan Situs",
+                    selected = addAsAllowlist,
+                    onClick = { addAsAllowlist = true }
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = ruleDomainInput,
+                    onValueChange = { ruleDomainInput = it },
+                    placeholder = { Text("contoh: ads.situs.com") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(6.dp),
+                    modifier = Modifier.weight(1f)
+                )
+                Button(
+                    onClick = {
+                        onAddRule(ruleDomainInput, addAsAllowlist)
+                        ruleDomainInput = ""
+                    },
+                    shape = RoundedCornerShape(6.dp),
+                    modifier = Modifier.height(54.dp)
+                ) {
+                    Text("Tambah")
+                }
+            }
+        }
+
+        items(customRules, key = { it.id }) { rule ->
+            FluentCard {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 12.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = if (rule.isAllowlist) Icons.Outlined.CheckCircle else Icons.Outlined.Block,
+                        contentDescription = null,
+                        tint = if (rule.isAllowlist) extras.shieldGreen else MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = rule.domain,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = if (rule.isAllowlist) "Diizinkan" else "Diblokir",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    IconButton(onClick = { onDeleteRule(rule.id) }) {
+                        Icon(
+                            imageVector = Icons.Outlined.DeleteOutline,
+                            contentDescription = "Hapus aturan",
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShieldMetricBox(
+    label: String,
+    value: String,
+    accent: Color,
+    modifier: Modifier = Modifier
+) {
+    FluentCard(modifier = modifier) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Text(
+                text = value,
+                style = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.SemiBold),
+                color = accent
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}

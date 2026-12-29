@@ -1,0 +1,1145 @@
+package com.example.ui
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.example.data.BrowserRepository
+import com.example.data.local.BookmarkEntry
+import com.example.data.local.DownloadEntry
+import com.example.data.local.AccentColor
+import com.example.data.local.SearchEngine
+import com.example.data.local.ThemeMode
+import com.example.data.local.UserAgentPreset
+import com.example.engine.AdBlockEngine
+import com.example.engine.BlockCategory
+import com.example.engine.PERISAI_NEWTAB_URL
+import com.example.engine.ResolvedNavigation
+import com.example.engine.UrlSafety
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import org.json.JSONObject
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+class BrowserViewModel(
+    private val repository: BrowserRepository,
+    val adBlockEngine: AdBlockEngine = AdBlockEngine()
+) : ViewModel() {
+
+    private val initialTab = BrowserTab()
+    private val _uiState = MutableStateFlow(
+        BrowserUiState(
+            tabs = listOf(initialTab),
+            activeTabId = initialTab.id
+        )
+    )
+    val uiState: StateFlow<BrowserUiState> = _uiState.asStateFlow()
+
+    private val _effects = MutableSharedFlow<BrowserEffect>(extraBufferCapacity = 32)
+    val effects: SharedFlow<BrowserEffect> = _effects.asSharedFlow()
+
+    private var lastRecordedHistoryUrl: String = ""
+    private var lastRecordedHistoryTime: Long = 0L
+    private val incognitoSessionDownloads = MutableStateFlow<List<SessionDownloadItem>>(emptyList())
+    private var nextIncognitoDownloadId = -1L
+    private var lastClosedNormalTabs: List<BrowserTab> = emptyList()
+    private var lastClosedNormalActiveId: String = ""
+
+    init {
+        viewModelScope.launch {
+            repository.history.collect { list ->
+                _uiState.update { it.copy(history = list) }
+            }
+        }
+        viewModelScope.launch {
+            repository.bookmarks.collect { list ->
+                _uiState.update { it.copy(bookmarks = list) }
+            }
+        }
+        viewModelScope.launch {
+            repository.filterRules.collect { rules ->
+                val blocked = rules.filter { !it.isAllowlist }.map { it.domain }.toSet()
+                val allowed = rules.filter { it.isAllowlist }.map { it.domain }.toSet()
+                adBlockEngine.updateCustomRules(blocked, allowed)
+                _uiState.update { it.copy(filterRules = rules) }
+            }
+        }
+        viewModelScope.launch {
+            repository.adBlockStats.collect { stats ->
+                _uiState.update { it.copy(stats = stats) }
+            }
+        }
+        viewModelScope.launch {
+            repository.privacySettings.collect { settings ->
+                _uiState.update { it.copy(privacySettings = settings) }
+            }
+        }
+        viewModelScope.launch {
+            repository.sitePermissions.collect { perms ->
+                _uiState.update { it.copy(sitePermissions = perms) }
+            }
+        }
+        viewModelScope.launch {
+            combine(repository.downloads, incognitoSessionDownloads) { persisted, inc ->
+                val normalItems = persisted.map {
+                    SessionDownloadItem(
+                        id = it.id,
+                        systemDownloadId = it.systemDownloadId,
+                        fileName = it.fileName,
+                        host = it.host,
+                        url = it.url,
+                        sizeBytes = it.sizeBytes,
+                        status = it.status,
+                        isIncognito = false,
+                        createdAt = it.createdAt
+                    )
+                }
+                (inc + normalItems).sortedByDescending { it.createdAt }
+            }.collect { combined ->
+                _uiState.update { it.copy(downloads = combined) }
+            }
+        }
+    }
+
+    fun openOmniboxEditor() {
+        val current = _uiState.value.activeTab
+        _uiState.update {
+            it.copy(
+                isOmniboxEditing = true,
+                omniboxInput = if (current.isNewTab) "" else current.url
+            )
+        }
+    }
+
+    fun updateOmniboxInput(value: String) {
+        _uiState.update { it.copy(omniboxInput = value) }
+    }
+
+    fun closeOmniboxEditor() {
+        _uiState.update { it.copy(isOmniboxEditing = false) }
+    }
+
+    fun submitOmnibox(rawInput: String = _uiState.value.omniboxInput) {
+        val state = _uiState.value
+        when (
+            val resolved = UrlSafety.resolveUserInput(
+                rawInput = rawInput,
+                searchEngine = state.privacySettings.searchEngine,
+                httpsOnly = state.privacySettings.httpsOnlyEnabled
+            )
+        ) {
+            is ResolvedNavigation.BlockedScheme -> {
+                _effects.tryEmit(
+                    BrowserEffect.ShowMessage("Skema '${resolved.scheme}:' diblokir demi keamanan.")
+                )
+            }
+            is ResolvedNavigation.AllowedUrl -> {
+                _uiState.update { it.copy(isOmniboxEditing = false, activeSheet = ActiveSheet.NONE) }
+                navigateActiveTab(resolved.url)
+            }
+        }
+    }
+
+    fun navigateActiveTab(url: String) {
+        if (!UrlSafety.isSafeWebUrl(url)) {
+            _effects.tryEmit(BrowserEffect.ShowMessage("Alamat situs tidak aman diblokir."))
+            return
+        }
+        val activeId = _uiState.value.activeTab.id
+        val settings = _uiState.value.privacySettings
+        val nextHost = UrlSafety.extractHost(url)
+        _uiState.update { state ->
+            state.copy(
+                activeSheet = ActiveSheet.NONE,
+                isOmniboxEditing = false,
+                tabs = state.tabs.map { tab ->
+                    if (tab.id == activeId) {
+                        val autoDesktop = !tab.isIncognito &&
+                            url != PERISAI_NEWTAB_URL &&
+                            nextHost in settings.desktopHosts
+                        tab.copy(
+                            url = url,
+                            title = if (url == PERISAI_NEWTAB_URL) "Tab Baru" else nextHost.ifBlank { "Memuat…" },
+                            isLoading = url != PERISAI_NEWTAB_URL,
+                            progress = if (url == PERISAI_NEWTAB_URL) 0 else 10,
+                            isDesktopMode = if (url == PERISAI_NEWTAB_URL) false else (autoDesktop || (tab.isDesktopMode && UrlSafety.extractHost(tab.url) == nextHost)),
+                            adsBlocked = 0,
+                            trackersBlocked = 0,
+                            recentBlockedHosts = emptyList(),
+                            loadRequestVersion = tab.loadRequestVersion + 1
+                        )
+                    } else tab
+                }
+            )
+        }
+        if (url != PERISAI_NEWTAB_URL) {
+            _effects.tryEmit(BrowserEffect.WebLoadUrl(activeId, url))
+        }
+    }
+
+    fun goHome() {
+        navigateActiveTab(PERISAI_NEWTAB_URL)
+    }
+
+    fun goBack() {
+        val active = _uiState.value.activeTab
+        if (active.canGoBack) {
+            _effects.tryEmit(BrowserEffect.WebGoBack(active.id))
+        } else if (!active.isNewTab) {
+            goHome()
+        }
+    }
+
+    fun goForward() {
+        val active = _uiState.value.activeTab
+        if (active.canGoForward) {
+            _effects.tryEmit(BrowserEffect.WebGoForward(active.id))
+        }
+    }
+
+    fun reloadOrStop() {
+        val active = _uiState.value.activeTab
+        if (active.isNewTab) return
+        if (active.isLoading) {
+            _effects.tryEmit(BrowserEffect.WebStop(active.id))
+        } else {
+            _effects.tryEmit(BrowserEffect.WebReload(active.id))
+        }
+    }
+
+    fun createNewTab(isIncognito: Boolean, initialUrl: String = PERISAI_NEWTAB_URL) {
+        val safeUrl = if (initialUrl != PERISAI_NEWTAB_URL && !UrlSafety.isSafeWebUrl(initialUrl)) {
+            PERISAI_NEWTAB_URL
+        } else {
+            initialUrl
+        }
+        val newTab = BrowserTab(
+            url = safeUrl,
+            title = when {
+                safeUrl != PERISAI_NEWTAB_URL -> UrlSafety.extractHost(safeUrl).ifBlank { "Memuat…" }
+                isIncognito -> "Tab Incognito"
+                else -> "Tab Baru"
+            },
+            isIncognito = isIncognito,
+            isLoading = safeUrl != PERISAI_NEWTAB_URL,
+            progress = if (safeUrl != PERISAI_NEWTAB_URL) 10 else 0
+        )
+        _uiState.update { state ->
+            state.copy(
+                tabs = state.tabs + newTab,
+                activeTabId = newTab.id,
+                activeSheet = ActiveSheet.NONE,
+                isOmniboxEditing = false,
+                isReaderModeOpen = false,
+                longPressContext = null
+            )
+        }
+        if (isIncognito) {
+            _effects.tryEmit(
+                BrowserEffect.ShowMessage("Mode Incognito aktif.")
+            )
+        }
+    }
+
+    fun openExternalUrl(rawUrl: String) {
+        if (!UrlSafety.isSafeWebUrl(rawUrl) || rawUrl == PERISAI_NEWTAB_URL) return
+        val state = _uiState.value
+        val active = state.activeTab
+        // If user is currently on an empty normal StartPage, reuse it; otherwise open a fresh normal tab
+        if (!active.isIncognito && active.isNewTab) {
+            navigateActiveTab(rawUrl)
+        } else {
+            createNewTab(isIncognito = false, initialUrl = rawUrl)
+        }
+    }
+
+    fun selectTab(tabId: String) {
+        if (_uiState.value.tabs.none { it.id == tabId }) return
+        _uiState.update {
+            it.copy(
+                activeTabId = tabId,
+                activeSheet = ActiveSheet.NONE,
+                isOmniboxEditing = false
+            )
+        }
+    }
+
+    fun closeTab(tabId: String) {
+        val state = _uiState.value
+        val target = state.tabs.firstOrNull { it.id == tabId } ?: return
+        val remaining = state.tabs.filterNot { it.id == tabId }
+
+        val wasLastIncognito = target.isIncognito && remaining.none { it.isIncognito }
+
+        if (remaining.isEmpty()) {
+            val replacement = BrowserTab(isIncognito = false)
+            _uiState.update {
+                it.copy(
+                    tabs = listOf(replacement),
+                    activeTabId = replacement.id,
+                    incognitoAdsBlockedSession = if (wasLastIncognito) 0 else it.incognitoAdsBlockedSession,
+                    incognitoTrackersBlockedSession = if (wasLastIncognito) 0 else it.incognitoTrackersBlockedSession
+                )
+            }
+        } else {
+            val nextActive = if (state.activeTabId == tabId) {
+                remaining.last().id
+            } else {
+                state.activeTabId
+            }
+            _uiState.update {
+                it.copy(
+                    tabs = remaining,
+                    activeTabId = nextActive,
+                    incognitoAdsBlockedSession = if (wasLastIncognito) 0 else it.incognitoAdsBlockedSession,
+                    incognitoTrackersBlockedSession = if (wasLastIncognito) 0 else it.incognitoTrackersBlockedSession
+                )
+            }
+        }
+
+        if (wasLastIncognito) {
+            clearIncognitoDownloads()
+            _effects.tryEmit(BrowserEffect.WipeIncognitoStorage(listOf(tabId)))
+            _effects.tryEmit(BrowserEffect.ShowMessage("Sesi Incognito telah dihapus."))
+        } else {
+            _effects.tryEmit(BrowserEffect.DestroyWebView(tabId))
+            if (!target.isIncognito && !target.isNewTab) {
+                lastClosedNormalTabs = listOf(target.copy(isLoading = false, progress = 0))
+                lastClosedNormalActiveId = target.id
+                _effects.tryEmit(BrowserEffect.ShowUndoCloseTab(1))
+            }
+        }
+    }
+
+    fun closeAllNormalTabs() {
+        val state = _uiState.value
+        val normalTabs = state.normalTabs
+        if (normalTabs.isEmpty()) return
+
+        val restorable = normalTabs.filterNot { it.isNewTab }.map { it.copy(isLoading = false, progress = 0) }
+        if (restorable.isNotEmpty()) {
+            lastClosedNormalTabs = restorable
+            lastClosedNormalActiveId = state.activeTabId.takeIf { id -> restorable.any { it.id == id } }
+                ?: restorable.last().id
+        }
+
+        val incognitoRemaining = state.incognitoTabs
+        val finalTabs = incognitoRemaining.ifEmpty { listOf(BrowserTab(isIncognito = false)) }
+        val nextActiveId = if (finalTabs.any { it.id == state.activeTabId }) {
+            state.activeTabId
+        } else {
+            finalTabs.last().id
+        }
+
+        _uiState.update {
+            it.copy(
+                tabs = finalTabs,
+                activeTabId = nextActiveId,
+                activeSheet = ActiveSheet.NONE,
+                isReaderModeOpen = false
+            )
+        }
+        normalTabs.forEach { _effects.tryEmit(BrowserEffect.DestroyWebView(it.id)) }
+        if (restorable.isNotEmpty()) {
+            _effects.tryEmit(BrowserEffect.ShowUndoCloseTab(restorable.size))
+        }
+    }
+
+    fun undoCloseTab() {
+        val toRestore = lastClosedNormalTabs
+        if (toRestore.isEmpty()) return
+        val preferredActive = lastClosedNormalActiveId
+        lastClosedNormalTabs = emptyList()
+        lastClosedNormalActiveId = ""
+
+        _uiState.update { state ->
+            // Replace a single empty default StartPage tab if it was just created as a placeholder
+            val baseTabs = if (state.tabs.size == 1 && !state.tabs.first().isIncognito && state.tabs.first().isNewTab) {
+                emptyList()
+            } else {
+                state.tabs
+            }
+            val merged = baseTabs + toRestore.filterNot { r -> baseTabs.any { it.id == r.id } }
+            val nextActive = merged.firstOrNull { it.id == preferredActive }?.id ?: toRestore.last().id
+            state.copy(
+                tabs = merged,
+                activeTabId = nextActive,
+                activeSheet = ActiveSheet.NONE,
+                isOmniboxEditing = false
+            )
+        }
+    }
+
+    fun wipeAllIncognitoTabs(reasonMessage: String = "Semua tab, cookie, & cache Incognito berhasil dihapus.") {
+        val state = _uiState.value
+        val incognitoIds = state.tabs.filter { it.isIncognito }.map { it.id }
+        if (incognitoIds.isEmpty()) return
+
+        val normalRemaining = state.tabs.filterNot { it.isIncognito }
+        val finalTabs = normalRemaining.ifEmpty { listOf(BrowserTab(isIncognito = false)) }
+        val nextActiveId = if (finalTabs.any { it.id == state.activeTabId }) {
+            state.activeTabId
+        } else {
+            finalTabs.last().id
+        }
+
+        _uiState.update {
+            it.copy(
+                tabs = finalTabs,
+                activeTabId = nextActiveId,
+                activeSheet = if (it.activeSheet == ActiveSheet.TABS) ActiveSheet.TABS else ActiveSheet.NONE,
+                incognitoAdsBlockedSession = 0,
+                incognitoTrackersBlockedSession = 0
+            )
+        }
+        clearIncognitoDownloads()
+        _effects.tryEmit(BrowserEffect.WipeIncognitoStorage(incognitoIds))
+        _effects.tryEmit(BrowserEffect.ShowMessage(reasonMessage))
+    }
+
+    fun onAppBackgrounded(skipFullWipe: Boolean = false, keepAliveActive: Boolean = false) {
+        if (keepAliveActive) return
+        val state = _uiState.value
+        if (state.privacySettings.autoWipeOnExit && !skipFullWipe) {
+            val allTabIds = state.tabs.map { it.id }
+            val freshTab = BrowserTab(isIncognito = false)
+            lastClosedNormalTabs = emptyList()
+            lastClosedNormalActiveId = ""
+            incognitoSessionDownloads.value = emptyList()
+            _uiState.update {
+                it.copy(
+                    tabs = listOf(freshTab),
+                    activeTabId = freshTab.id,
+                    activeSheet = ActiveSheet.NONE,
+                    isOmniboxEditing = false,
+                    isReaderModeOpen = false,
+                    readerArticle = null,
+                    incognitoAdsBlockedSession = 0,
+                    incognitoTrackersBlockedSession = 0
+                )
+            }
+            viewModelScope.launch {
+                repository.clearAllHistory()
+                repository.clearAllDownloads()
+            }
+            _effects.tryEmit(BrowserEffect.WipeAllBrowserData(allTabIds))
+        } else if (state.privacySettings.autoWipeIncognitoOnExit && state.incognitoTabs.isNotEmpty() && !skipFullWipe) {
+            wipeAllIncognitoTabs("Incognito otomatis dibersihkan saat keluar aplikasi.")
+        }
+    }
+
+    fun onLongPress(context: LongPressContext) {
+        val safeLink = context.linkUrl?.takeIf { UrlSafety.isSafeWebUrl(it) }
+        val safeImage = context.imageUrl?.takeIf { UrlSafety.isSafeWebUrl(it) }
+        if (safeLink == null && safeImage == null) return
+        _uiState.update {
+            it.copy(
+                longPressContext = LongPressContext(
+                    linkUrl = safeLink,
+                    imageUrl = safeImage,
+                    isIncognito = context.isIncognito
+                ),
+                activeSheet = ActiveSheet.LONG_PRESS
+            )
+        }
+    }
+
+    fun openLongPressInNewTab(url: String, incognito: Boolean) {
+        if (!UrlSafety.isSafeWebUrl(url)) return
+        createNewTab(isIncognito = incognito, initialUrl = url)
+    }
+
+    fun copyLongPressUrl(url: String) {
+        _uiState.update { it.copy(activeSheet = ActiveSheet.NONE, longPressContext = null) }
+        _effects.tryEmit(BrowserEffect.CopyToClipboard(url))
+        _effects.tryEmit(BrowserEffect.ShowMessage("Tautan disalin."))
+    }
+
+    fun downloadLongPressImage(url: String, isIncognito: Boolean) {
+        _uiState.update { it.copy(activeSheet = ActiveSheet.NONE, longPressContext = null) }
+        onDownloadRequested(
+            DownloadRequestPayload(
+                url = url,
+                userAgent = "",
+                contentDisposition = "",
+                mimeType = "image/*",
+                contentLength = 0L,
+                isIncognito = isIncognito
+            )
+        )
+    }
+
+    fun openSheet(sheet: ActiveSheet) {
+        _uiState.update { it.copy(activeSheet = sheet, isOmniboxEditing = false) }
+    }
+
+    fun closeSheet() {
+        val active = _uiState.value.activeTab
+        if (_uiState.value.activeSheet == ActiveSheet.FIND_IN_PAGE) {
+            _effects.tryEmit(BrowserEffect.WebClearFind(active.id))
+        }
+        _uiState.update {
+            it.copy(
+                activeSheet = ActiveSheet.NONE,
+                findQuery = "",
+                longPressContext = null,
+                editingBookmark = null
+            )
+        }
+    }
+
+    fun toggleDesktopMode() {
+        val active = _uiState.value.activeTab
+        val host = UrlSafety.extractHost(active.url)
+        val nextDesktop = !active.isDesktopMode
+        _uiState.update { state ->
+            state.copy(
+                activeSheet = ActiveSheet.NONE,
+                tabs = state.tabs.map { tab ->
+                    if (tab.id == active.id) tab.copy(isDesktopMode = nextDesktop) else tab
+                }
+            )
+        }
+        // Persist per-site desktop preference for normal tabs only (zero writes for Incognito)
+        if (!active.isIncognito && !active.isNewTab && host.isNotBlank()) {
+            viewModelScope.launch {
+                repository.setDesktopHost(host, nextDesktop)
+            }
+        }
+        if (!active.isNewTab) {
+            _effects.tryEmit(BrowserEffect.WebReload(active.id))
+        }
+        _effects.tryEmit(
+            BrowserEffect.ShowMessage(if (nextDesktop) "Mode Situs Desktop aktif" else "Mode Situs Mobile aktif")
+        )
+    }
+
+    fun clearActiveSiteData() {
+        val active = _uiState.value.activeTab
+        if (active.isNewTab) return
+        val host = UrlSafety.extractHost(active.url)
+        _uiState.update { it.copy(activeSheet = ActiveSheet.NONE) }
+        _effects.tryEmit(BrowserEffect.WebClearSiteData(active.id, active.url))
+        _effects.tryEmit(BrowserEffect.ShowMessage("Data situs $host dihapus."))
+    }
+
+    fun searchSelectedText(selectedText: String, isIncognito: Boolean) {
+        val cleaned = selectedText.trim()
+        if (cleaned.isEmpty()) return
+        val engine = _uiState.value.privacySettings.searchEngine
+        val searchUrl = engine.queryPrefix + android.net.Uri.encode(cleaned.take(200))
+        createNewTab(isIncognito = isIncognito, initialUrl = searchUrl)
+    }
+
+    fun updateFindQuery(query: String) {
+        val active = _uiState.value.activeTab
+        _uiState.update { it.copy(findQuery = query) }
+        if (query.isBlank()) {
+            _effects.tryEmit(BrowserEffect.WebClearFind(active.id))
+        } else {
+            _effects.tryEmit(BrowserEffect.WebFindAll(active.id, query))
+        }
+    }
+
+    fun findNext(forward: Boolean) {
+        _effects.tryEmit(BrowserEffect.WebFindNext(_uiState.value.activeTab.id, forward))
+    }
+
+    fun shareActiveTab() {
+        val active = _uiState.value.activeTab
+        if (active.isNewTab) return
+        _uiState.update { it.copy(activeSheet = ActiveSheet.NONE) }
+        _effects.tryEmit(BrowserEffect.ShareUrl(active.url, active.title))
+    }
+
+    fun copyActiveUrl() {
+        val active = _uiState.value.activeTab
+        if (active.isNewTab) return
+        _uiState.update { it.copy(activeSheet = ActiveSheet.NONE) }
+        _effects.tryEmit(BrowserEffect.CopyToClipboard(active.url))
+        _effects.tryEmit(BrowserEffect.ShowMessage("Tautan disalin ke papan klip."))
+    }
+
+    fun onPageStarted(tabId: String, url: String, canGoBack: Boolean, canGoForward: Boolean) {
+        val desktopHosts = _uiState.value.privacySettings.desktopHosts
+        val nextHost = UrlSafety.extractHost(url)
+        _uiState.update { state ->
+            state.copy(
+                tabs = state.tabs.map { tab ->
+                    if (tab.id == tabId) {
+                        val isSavedDesktop = !tab.isIncognito && nextHost in desktopHosts
+                        tab.copy(
+                            url = url,
+                            isLoading = true,
+                            progress = 15,
+                            canGoBack = canGoBack,
+                            canGoForward = canGoForward,
+                            isDesktopMode = isSavedDesktop || (tab.isDesktopMode && UrlSafety.extractHost(tab.url) == nextHost),
+                            adsBlocked = 0,
+                            trackersBlocked = 0,
+                            recentBlockedHosts = emptyList()
+                        )
+                    } else tab
+                }
+            )
+        }
+    }
+
+    fun onPageFinished(tabId: String, url: String, title: String?, canGoBack: Boolean, canGoForward: Boolean) {
+        val cleanTitle = title?.takeIf { it.isNotBlank() } ?: UrlSafety.extractHost(url).ifBlank { url }
+        var isIncognitoTab = false
+        _uiState.update { state ->
+            state.copy(
+                tabs = state.tabs.map { tab ->
+                    if (tab.id == tabId) {
+                        isIncognitoTab = tab.isIncognito
+                        tab.copy(
+                            url = url,
+                            title = cleanTitle,
+                            isLoading = false,
+                            progress = 100,
+                            canGoBack = canGoBack,
+                            canGoForward = canGoForward
+                        )
+                    } else tab
+                }
+            )
+        }
+
+        // Strict Incognito privacy rule: NEVER persist incognito visits to Room history!
+        if (!isIncognitoTab && UrlSafety.isSafeWebUrl(url) && url != PERISAI_NEWTAB_URL) {
+            val now = System.currentTimeMillis()
+            if (url != lastRecordedHistoryUrl || now - lastRecordedHistoryTime > 5_000L) {
+                lastRecordedHistoryUrl = url
+                lastRecordedHistoryTime = now
+                viewModelScope.launch {
+                    repository.recordVisit(cleanTitle, url, UrlSafety.extractHost(url))
+                }
+            }
+        }
+    }
+
+    fun onPageProgress(tabId: String, progress: Int) {
+        _uiState.update { state ->
+            state.copy(
+                tabs = state.tabs.map { tab ->
+                    if (tab.id == tabId) tab.copy(progress = progress, isLoading = progress < 100) else tab
+                }
+            )
+        }
+    }
+
+    fun onTitleReceived(tabId: String, title: String) {
+        if (title.isBlank()) return
+        _uiState.update { state ->
+            state.copy(
+                tabs = state.tabs.map { tab ->
+                    if (tab.id == tabId) tab.copy(title = title) else tab
+                }
+            )
+        }
+    }
+
+    fun onResourceBlocked(tabId: String, host: String, category: BlockCategory) {
+        if (category == BlockCategory.ALLOWED) return
+        var isIncognitoTab = false
+        _uiState.update { state ->
+            val updatedTabs = state.tabs.map { tab ->
+                if (tab.id == tabId) {
+                    isIncognitoTab = tab.isIncognito
+                    val updatedLog = (listOf(BlockedLogItem(host, category)) + tab.recentBlockedHosts)
+                        .distinctBy { it.host }
+                        .take(25)
+                    tab.copy(
+                        adsBlocked = if (category == BlockCategory.AD) tab.adsBlocked + 1 else tab.adsBlocked,
+                        trackersBlocked = if (category == BlockCategory.TRACKER) tab.trackersBlocked + 1 else tab.trackersBlocked,
+                        recentBlockedHosts = if (tab.isIncognito) emptyList() else updatedLog
+                    )
+                } else tab
+            }
+            state.copy(
+                tabs = updatedTabs,
+                incognitoAdsBlockedSession = if (isIncognitoTab && category == BlockCategory.AD) {
+                    state.incognitoAdsBlockedSession + 1
+                } else state.incognitoAdsBlockedSession,
+                incognitoTrackersBlockedSession = if (isIncognitoTab && category == BlockCategory.TRACKER) {
+                    state.incognitoTrackersBlockedSession + 1
+                } else state.incognitoTrackersBlockedSession
+            )
+        }
+        // Only persist global counters for normal tabs so incognito activity leaves zero DB writes
+        if (!isIncognitoTab) {
+            viewModelScope.launch {
+                repository.incrementStats(
+                    adsDelta = if (category == BlockCategory.AD) 1L else 0L,
+                    trackersDelta = if (category == BlockCategory.TRACKER) 1L else 0L
+                )
+            }
+        }
+    }
+
+    fun toggleCurrentSiteAllowlist() {
+        val active = _uiState.value.activeTab
+        val host = UrlSafety.extractHost(active.url)
+        if (host.isBlank()) return
+        val currentlyAllowed = adBlockEngine.isSiteAllowlisted(host)
+        viewModelScope.launch {
+            if (currentlyAllowed) {
+                repository.deleteFilterRule(host)
+                _effects.tryEmit(BrowserEffect.ShowMessage("Perisai diaktifkan kembali untuk $host"))
+            } else {
+                repository.addFilterRule(host, isAllowlist = true)
+                _effects.tryEmit(BrowserEffect.ShowMessage("Perisai dijeda sementara di $host"))
+            }
+            _effects.tryEmit(BrowserEffect.WebReload(active.id))
+        }
+    }
+
+    fun addCustomFilterRule(domain: String, isAllowlist: Boolean) {
+        if (!domain.contains(".")) {
+            _effects.tryEmit(BrowserEffect.ShowMessage("Masukkan domain valid, contoh: ads.contoh.com"))
+            return
+        }
+        viewModelScope.launch {
+            repository.addFilterRule(domain, isAllowlist)
+            _effects.tryEmit(
+                BrowserEffect.ShowMessage(
+                    if (isAllowlist) "Domain ditambahkan ke daftar pengecualian." else "Domain ditambahkan ke daftar blokir."
+                )
+            )
+        }
+    }
+
+    fun deleteFilterRule(id: Long) {
+        viewModelScope.launch { repository.deleteFilterRuleById(id) }
+    }
+
+    fun toggleBookmarkActiveTab() {
+        val state = _uiState.value
+        val active = state.activeTab
+        if (active.isNewTab) return
+        val currentlySaved = state.isCurrentBookmarked
+        viewModelScope.launch {
+            repository.toggleBookmark(
+                title = active.title,
+                url = active.url,
+                host = UrlSafety.extractHost(active.url),
+                isCurrentlyBookmarked = currentlySaved
+            )
+            _effects.tryEmit(
+                BrowserEffect.ShowMessage(if (currentlySaved) "Markah dihapus." else "Disimpan ke markah.")
+            )
+        }
+    }
+
+    fun addManualBookmark(title: String, rawUrl: String) {
+        val resolved = UrlSafety.resolveUserInput(
+            rawInput = rawUrl,
+            searchEngine = _uiState.value.privacySettings.searchEngine,
+            httpsOnly = true
+        )
+        if (resolved is ResolvedNavigation.AllowedUrl && resolved.url != PERISAI_NEWTAB_URL) {
+            val host = UrlSafety.extractHost(resolved.url)
+            viewModelScope.launch {
+                repository.addBookmark(title.ifBlank { host }, resolved.url, host)
+                _uiState.update { it.copy(activeSheet = ActiveSheet.NONE) }
+                _effects.tryEmit(BrowserEffect.ShowMessage("Pintasan ditambahkan ke layar awal."))
+            }
+        } else {
+            _effects.tryEmit(BrowserEffect.ShowMessage("Masukkan URL situs yang valid."))
+        }
+    }
+
+    fun deleteBookmark(id: Long) {
+        viewModelScope.launch { repository.deleteBookmarkById(id) }
+    }
+
+    fun startEditBookmark(bookmark: BookmarkEntry) {
+        _uiState.update {
+            it.copy(
+                editingBookmark = bookmark,
+                activeSheet = ActiveSheet.EDIT_BOOKMARK
+            )
+        }
+    }
+
+    fun saveEditedBookmark(id: Long, title: String, rawUrl: String) {
+        val resolved = UrlSafety.resolveUserInput(
+            rawInput = rawUrl,
+            searchEngine = _uiState.value.privacySettings.searchEngine,
+            httpsOnly = false
+        )
+        if (resolved is ResolvedNavigation.AllowedUrl && resolved.url != PERISAI_NEWTAB_URL) {
+            val host = UrlSafety.extractHost(resolved.url)
+            viewModelScope.launch {
+                repository.updateBookmark(id, title.ifBlank { host }, resolved.url, host)
+                _uiState.update { it.copy(activeSheet = ActiveSheet.NONE, editingBookmark = null) }
+                _effects.tryEmit(BrowserEffect.ShowMessage("Pintasan diperbarui."))
+            }
+        } else {
+            _effects.tryEmit(BrowserEffect.ShowMessage("Masukkan URL situs yang valid."))
+        }
+    }
+
+    fun deleteHistoryItem(id: Long) {
+        viewModelScope.launch { repository.deleteHistoryItem(id) }
+    }
+
+    fun clearAllHistory() {
+        viewModelScope.launch {
+            repository.clearAllHistory()
+            _effects.tryEmit(BrowserEffect.ShowMessage("Seluruh riwayat penjelajahan telah dihapus."))
+        }
+    }
+
+    fun resetAdBlockStats() {
+        viewModelScope.launch {
+            repository.resetStats()
+            _effects.tryEmit(BrowserEffect.ShowMessage("Statistik pemblokir iklan direset."))
+        }
+    }
+
+    fun setAdBlockEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.setAdBlockEnabled(enabled)
+            val active = _uiState.value.activeTab
+            if (!active.isNewTab) _effects.tryEmit(BrowserEffect.WebReload(active.id))
+        }
+    }
+
+    fun setCosmeticFilterEnabled(enabled: Boolean) {
+        viewModelScope.launch { repository.setCosmeticFilterEnabled(enabled) }
+    }
+
+    fun setHttpsOnlyEnabled(enabled: Boolean) {
+        viewModelScope.launch { repository.setHttpsOnlyEnabled(enabled) }
+    }
+
+    fun setBlockPopupsEnabled(enabled: Boolean) {
+        viewModelScope.launch { repository.setBlockPopupsEnabled(enabled) }
+    }
+
+    fun setBlockThirdPartyCookies(enabled: Boolean) {
+        viewModelScope.launch { repository.setBlockThirdPartyCookies(enabled) }
+    }
+
+    fun setGpcEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.setGpcEnabled(enabled)
+            val active = _uiState.value.activeTab
+            if (!active.isNewTab) _effects.tryEmit(BrowserEffect.WebReload(active.id))
+        }
+    }
+
+    fun setAutoWipeIncognitoOnExit(enabled: Boolean) {
+        viewModelScope.launch { repository.setAutoWipeIncognitoOnExit(enabled) }
+    }
+
+    fun setBlockSitePermissionsInIncognito(enabled: Boolean) {
+        viewModelScope.launch { repository.setBlockSitePermissionsInIncognito(enabled) }
+    }
+
+    fun getSavedSitePermission(host: String, type: SitePermissionType): Boolean? {
+        val normalized = host.trim().lowercase().removePrefix("www.")
+        return _uiState.value.sitePermissions
+            .firstOrNull { it.host == normalized && it.permissionType == type.name }
+            ?.allowed
+    }
+
+    fun saveSitePermissions(host: String, types: List<SitePermissionType>, allowed: Boolean, isIncognito: Boolean) {
+        // Never persist permission choices made during Incognito browsing
+        if (isIncognito || host.isBlank()) return
+        viewModelScope.launch {
+            types.forEach { type ->
+                repository.setSitePermission(host, type.name, allowed)
+            }
+        }
+    }
+
+    fun toggleSitePermission(host: String, permissionType: String, allowed: Boolean) {
+        viewModelScope.launch {
+            repository.setSitePermission(host, permissionType, allowed)
+        }
+    }
+
+    fun deleteSitePermission(host: String, permissionType: String) {
+        viewModelScope.launch {
+            repository.deleteSitePermission(host, permissionType)
+        }
+    }
+
+    fun clearAllSitePermissions() {
+        viewModelScope.launch {
+            repository.clearAllSitePermissions()
+            _effects.tryEmit(BrowserEffect.ShowMessage("Semua izin situs dihapus."))
+        }
+    }
+
+    fun setAutoWipeOnExit(enabled: Boolean) {
+        viewModelScope.launch { repository.setAutoWipeOnExit(enabled) }
+    }
+
+    fun setBlockScreenshotsInIncognito(enabled: Boolean) {
+        viewModelScope.launch { repository.setBlockScreenshotsInIncognito(enabled) }
+    }
+
+    fun setAutoHideToolbarOnScroll(enabled: Boolean) {
+        viewModelScope.launch { repository.setAutoHideToolbarOnScroll(enabled) }
+    }
+
+    fun setToolbarAtTop(atTop: Boolean) {
+        viewModelScope.launch { repository.setToolbarAtTop(atTop) }
+    }
+
+    fun setForceDarkWeb(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.setForceDarkWeb(enabled)
+            _effects.tryEmit(BrowserEffect.WebApplyForceDark(enabled))
+        }
+    }
+
+    fun setUserAgentPreset(preset: UserAgentPreset) {
+        viewModelScope.launch {
+            repository.setUserAgentPreset(preset)
+            val active = _uiState.value.activeTab
+            if (!active.isNewTab) _effects.tryEmit(BrowserEffect.WebReload(active.id))
+        }
+    }
+
+    fun setThemeMode(mode: ThemeMode) {
+        viewModelScope.launch { repository.setThemeMode(mode) }
+    }
+
+    fun setAccentColor(accent: AccentColor) {
+        viewModelScope.launch { repository.setAccentColor(accent) }
+    }
+
+    fun setSearchEngine(engine: SearchEngine) {
+        viewModelScope.launch { repository.setSearchEngine(engine) }
+    }
+
+    fun switchAdjacentTab(next: Boolean) {
+        val state = _uiState.value
+        val active = state.activeTab
+        val group = if (active.isIncognito) state.incognitoTabs else state.normalTabs
+        if (group.size <= 1) return
+        val currentIndex = group.indexOfFirst { it.id == active.id }
+        if (currentIndex < 0) return
+        val targetIndex = if (next) {
+            (currentIndex + 1) % group.size
+        } else {
+            (currentIndex - 1 + group.size) % group.size
+        }
+        val targetTab = group[targetIndex]
+        _uiState.update {
+            it.copy(
+                activeTabId = targetTab.id,
+                isReaderModeOpen = false,
+                readerArticle = null
+            )
+        }
+    }
+
+    fun openReaderMode() {
+        val active = _uiState.value.activeTab
+        if (active.isNewTab) return
+        _uiState.update { it.copy(activeSheet = ActiveSheet.NONE) }
+        _effects.tryEmit(BrowserEffect.WebExtractReader(active.id))
+    }
+
+    fun onReaderExtracted(rawJson: String?) {
+        if (rawJson.isNullOrBlank() || rawJson == "null") {
+            _effects.tryEmit(BrowserEffect.ShowMessage("Artikel tidak ditemukan."))
+            return
+        }
+        runCatching {
+            val obj = JSONObject(rawJson)
+            val title = obj.optString("title").trim()
+            val byline = obj.optString("byline").trim()
+            val blocksJson = obj.optJSONArray("blocks")
+            val blocks = mutableListOf<ReaderBlock>()
+            if (blocksJson != null) {
+                for (i in 0 until blocksJson.length()) {
+                    val b = blocksJson.optJSONObject(i) ?: continue
+                    val text = b.optString("text").trim()
+                    if (text.isNotEmpty()) {
+                        blocks.add(ReaderBlock(type = b.optString("type", "p"), text = text))
+                    }
+                }
+            }
+            if (blocks.isEmpty()) {
+                _effects.tryEmit(BrowserEffect.ShowMessage("Konten artikel tidak tersedia."))
+                return
+            }
+            _uiState.update {
+                it.copy(
+                    isReaderModeOpen = true,
+                    readerArticle = ReaderArticle(
+                        title = title.ifBlank { it.activeTab.title },
+                        byline = byline,
+                        host = UrlSafety.extractHost(it.activeTab.url),
+                        blocks = blocks
+                    )
+                )
+            }
+        }.onFailure {
+            _effects.tryEmit(BrowserEffect.ShowMessage("Gagal membuka mode baca."))
+        }
+    }
+
+    fun closeReaderMode() {
+        _uiState.update { it.copy(isReaderModeOpen = false) }
+    }
+
+    fun adjustReaderFontSize(delta: Float) {
+        _uiState.update {
+            it.copy(readerFontSizeSp = (it.readerFontSizeSp + delta).coerceIn(14f, 24f))
+        }
+    }
+
+    fun setReaderTheme(theme: ReaderTheme) {
+        _uiState.update { it.copy(readerTheme = theme) }
+    }
+
+    fun onDownloadRequested(payload: DownloadRequestPayload) {
+        if (!UrlSafety.isSafeWebUrl(payload.url)) {
+            _effects.tryEmit(BrowserEffect.ShowMessage("Tautan unduhan tidak aman."))
+            return
+        }
+        _effects.tryEmit(BrowserEffect.EnqueueDownload(payload))
+    }
+
+    fun recordEnqueuedDownload(
+        systemDownloadId: Long,
+        fileName: String,
+        url: String,
+        mimeType: String,
+        sizeBytes: Long,
+        isIncognito: Boolean
+    ) {
+        val host = UrlSafety.extractHost(url)
+        if (isIncognito) {
+            val id = nextIncognitoDownloadId--
+            incognitoSessionDownloads.update { list ->
+                listOf(
+                    SessionDownloadItem(
+                        id = id,
+                        systemDownloadId = systemDownloadId,
+                        fileName = fileName,
+                        host = host,
+                        url = url,
+                        sizeBytes = sizeBytes,
+                        status = "DOWNLOADING",
+                        isIncognito = true
+                    )
+                ) + list
+            }
+        } else {
+            viewModelScope.launch {
+                repository.recordDownload(
+                    DownloadEntry(
+                        systemDownloadId = systemDownloadId,
+                        fileName = fileName,
+                        url = url,
+                        host = host,
+                        mimeType = mimeType,
+                        sizeBytes = sizeBytes,
+                        status = "DOWNLOADING"
+                    )
+                )
+            }
+        }
+        _effects.tryEmit(BrowserEffect.ShowMessage("Mengunduh $fileName"))
+    }
+
+    fun onSystemDownloadCompleted(systemDownloadId: Long, success: Boolean) {
+        val status = if (success) "COMPLETED" else "FAILED"
+        incognitoSessionDownloads.update { list ->
+            list.map { if (it.systemDownloadId == systemDownloadId) it.copy(status = status) else it }
+        }
+        viewModelScope.launch {
+            repository.updateDownloadStatusBySystemId(systemDownloadId, status)
+        }
+    }
+
+    fun clearIncognitoDownloads() {
+        incognitoSessionDownloads.value = emptyList()
+    }
+
+    fun deleteDownload(item: SessionDownloadItem) {
+        if (item.isIncognito) {
+            incognitoSessionDownloads.update { list -> list.filterNot { it.id == item.id } }
+        } else {
+            viewModelScope.launch { repository.deleteDownloadById(item.id) }
+        }
+    }
+
+    fun clearAllDownloads() {
+        incognitoSessionDownloads.value = emptyList()
+        viewModelScope.launch {
+            repository.clearAllDownloads()
+            _effects.tryEmit(BrowserEffect.ShowMessage("Daftar unduhan dibersihkan."))
+        }
+    }
+
+    fun openDownloadedFile(item: SessionDownloadItem) {
+        if (item.status != "COMPLETED" || item.systemDownloadId < 0L) return
+        _effects.tryEmit(BrowserEffect.OpenDownloadedFile(item.systemDownloadId, ""))
+    }
+
+    fun retryDownload(item: SessionDownloadItem) {
+        if (!UrlSafety.isSafeWebUrl(item.url)) {
+            _effects.tryEmit(BrowserEffect.ShowMessage("Tautan unduhan tidak aman."))
+            return
+        }
+        onDownloadRequested(
+            DownloadRequestPayload(
+                url = item.url,
+                userAgent = "",
+                contentDisposition = "",
+                mimeType = "",
+                contentLength = 0L,
+                isIncognito = item.isIncognito
+            )
+        )
+    }
+
+    fun openSystemDownloads() {
+        _effects.tryEmit(BrowserEffect.OpenSystemDownloads())
+    }
+
+    fun setKeepAlive(enabled: Boolean) {
+        _effects.tryEmit(BrowserEffect.SetKeepAlive(enabled))
+    }
+
+    fun setWakeLock(acquire: Boolean) {
+        _effects.tryEmit(BrowserEffect.SetWakeLock(acquire))
+    }
+
+    fun openBatterySettings() {
+        _effects.tryEmit(BrowserEffect.OpenBatterySettings())
+    }
+
+    fun pinActiveSiteToHome(customTitle: String) {
+        val active = _uiState.value.activeTab
+        if (active.isNewTab || !UrlSafety.isSafeWebUrl(active.url)) {
+            _effects.tryEmit(BrowserEffect.ShowMessage("Tautan tidak dapat ditambahkan."))
+            return
+        }
+        val label = customTitle.trim().ifBlank { UrlSafety.extractHost(active.url) }.take(30)
+        _uiState.update { it.copy(activeSheet = ActiveSheet.NONE) }
+        _effects.tryEmit(BrowserEffect.PinToHomeScreen(url = active.url, title = label))
+    }
+
+    class Factory(private val repository: BrowserRepository) : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : ViewModel> create(modelClass: Class<T>): T {
+            return BrowserViewModel(repository) as T
+        }
+    }
+}

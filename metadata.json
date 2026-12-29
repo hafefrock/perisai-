@@ -1,0 +1,6 @@
+{
+  "name": "Perisai",
+  "description": "Browser Android cepat dan privat dengan Ad Blocker bawaan serta mode Incognito yang otomatis menghapus riwayat, cookie, dan cache.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

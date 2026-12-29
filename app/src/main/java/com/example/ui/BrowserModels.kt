@@ -1,0 +1,169 @@
+package com.example.ui
+
+import com.example.data.local.AdBlockStats
+import com.example.data.local.BookmarkEntry
+import com.example.data.local.CustomFilterRule
+import com.example.data.local.HistoryEntry
+import com.example.data.local.PrivacySettings
+import com.example.data.local.SitePermissionEntry
+import com.example.engine.BlockCategory
+import com.example.engine.PERISAI_NEWTAB_URL
+import java.util.UUID
+
+data class BlockedLogItem(
+    val host: String,
+    val category: BlockCategory,
+    val timestamp: Long = System.currentTimeMillis()
+)
+
+data class BrowserTab(
+    val id: String = UUID.randomUUID().toString(),
+    val url: String = PERISAI_NEWTAB_URL,
+    val title: String = "Tab Baru",
+    val isIncognito: Boolean = false,
+    val isLoading: Boolean = false,
+    val progress: Int = 0,
+    val canGoBack: Boolean = false,
+    val canGoForward: Boolean = false,
+    val isDesktopMode: Boolean = false,
+    val adsBlocked: Int = 0,
+    val trackersBlocked: Int = 0,
+    val recentBlockedHosts: List<BlockedLogItem> = emptyList(),
+    val loadRequestVersion: Long = 0L
+) {
+    val isNewTab: Boolean get() = url == PERISAI_NEWTAB_URL
+    val totalBlocked: Int get() = adsBlocked + trackersBlocked
+}
+
+enum class ReaderTheme {
+    LIGHT,
+    SEPIA,
+    DARK
+}
+
+data class ReaderBlock(
+    val type: String,
+    val text: String
+)
+
+data class ReaderArticle(
+    val title: String,
+    val byline: String,
+    val host: String,
+    val blocks: List<ReaderBlock>
+)
+
+data class DownloadRequestPayload(
+    val url: String,
+    val userAgent: String,
+    val contentDisposition: String,
+    val mimeType: String,
+    val contentLength: Long,
+    val isIncognito: Boolean
+)
+
+data class SessionDownloadItem(
+    val id: Long,
+    val systemDownloadId: Long = -1L,
+    val fileName: String,
+    val host: String,
+    val url: String,
+    val sizeBytes: Long = 0L,
+    val status: String = "DOWNLOADING",
+    val isIncognito: Boolean = false,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+data class LongPressContext(
+    val linkUrl: String? = null,
+    val imageUrl: String? = null,
+    val isIncognito: Boolean = false
+)
+
+enum class SitePermissionType(val label: String) {
+    CAMERA("Kamera"),
+    MICROPHONE("Mikrofon"),
+    LOCATION("Lokasi")
+}
+
+enum class ActiveSheet {
+    NONE,
+    TABS,
+    SHIELD,
+    BOOKMARKS,
+    HISTORY,
+    DOWNLOADS,
+    LONG_PRESS,
+    SITE_PERMISSIONS,
+    MENU,
+    SETTINGS,
+    FIND_IN_PAGE,
+    ADD_BOOKMARK,
+    EDIT_BOOKMARK,
+    PIN_TO_HOME
+}
+
+data class BrowserUiState(
+    val tabs: List<BrowserTab> = listOf(BrowserTab()),
+    val activeTabId: String = "",
+    val activeSheet: ActiveSheet = ActiveSheet.NONE,
+    val isOmniboxEditing: Boolean = false,
+    val omniboxInput: String = "",
+    val findQuery: String = "",
+    val isReaderModeOpen: Boolean = false,
+    val readerArticle: ReaderArticle? = null,
+    val readerFontSizeSp: Float = 17f,
+    val readerTheme: ReaderTheme = ReaderTheme.LIGHT,
+    val longPressContext: LongPressContext? = null,
+    val editingBookmark: BookmarkEntry? = null,
+    val history: List<HistoryEntry> = emptyList(),
+    val bookmarks: List<BookmarkEntry> = emptyList(),
+    val filterRules: List<CustomFilterRule> = emptyList(),
+    val downloads: List<SessionDownloadItem> = emptyList(),
+    val sitePermissions: List<SitePermissionEntry> = emptyList(),
+    val stats: AdBlockStats = AdBlockStats(),
+    val privacySettings: PrivacySettings = PrivacySettings(),
+    val incognitoAdsBlockedSession: Int = 0,
+    val incognitoTrackersBlockedSession: Int = 0
+) {
+    val activeTab: BrowserTab
+        get() = tabs.firstOrNull { it.id == activeTabId } ?: tabs.first()
+
+    val normalTabs: List<BrowserTab>
+        get() = tabs.filter { !it.isIncognito }
+
+    val incognitoTabs: List<BrowserTab>
+        get() = tabs.filter { it.isIncognito }
+
+    val isCurrentBookmarked: Boolean
+        get() = !activeTab.isNewTab && bookmarks.any { it.url == activeTab.url }
+}
+
+sealed interface BrowserEffect {
+    data class ShowMessage(val message: String) : BrowserEffect
+    data class ShowUndoCloseTab(val count: Int) : BrowserEffect
+    data class WebGoBack(val tabId: String) : BrowserEffect
+    data class WebGoForward(val tabId: String) : BrowserEffect
+    data class WebReload(val tabId: String) : BrowserEffect
+    data class WebStop(val tabId: String) : BrowserEffect
+    data class WebLoadUrl(val tabId: String, val url: String) : BrowserEffect
+    data class WebFindAll(val tabId: String, val query: String) : BrowserEffect
+    data class WebFindNext(val tabId: String, val forward: Boolean) : BrowserEffect
+    data class WebClearFind(val tabId: String) : BrowserEffect
+    data class WebExtractReader(val tabId: String) : BrowserEffect
+    data class WebApplyForceDark(val enabled: Boolean) : BrowserEffect
+    data class EnqueueDownload(val request: DownloadRequestPayload) : BrowserEffect
+    data class OpenDownloadedFile(val systemDownloadId: Long, val mimeType: String) : BrowserEffect
+    data class OpenSystemDownloads(val dummy: Boolean = true) : BrowserEffect
+    data class SetKeepAlive(val enabled: Boolean) : BrowserEffect
+    data class SetWakeLock(val acquire: Boolean) : BrowserEffect
+    data class OpenBatterySettings(val dummy: Boolean = true) : BrowserEffect
+    data class PinToHomeScreen(val url: String, val title: String) : BrowserEffect
+    data class DestroyWebView(val tabId: String) : BrowserEffect
+    data class WipeIncognitoStorage(val tabIdsToDestroy: List<String>) : BrowserEffect
+    data class WipeAllBrowserData(val tabIdsToDestroy: List<String>) : BrowserEffect
+    data class WebClearSiteData(val tabId: String, val url: String) : BrowserEffect
+    data class ShareUrl(val url: String, val title: String) : BrowserEffect
+    data class CopyToClipboard(val text: String) : BrowserEffect
+}
+
