@@ -22,6 +22,9 @@ import com.example.engine.ResolvedNavigation
 import com.example.engine.UrlSafety
 import com.example.engine.UserScriptEngine
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.abs
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -59,6 +62,25 @@ class BrowserViewModel(
     private var lastClosedNormalActiveId: String = ""
     private val nextConsoleLogId = AtomicLong(1L)
     private val nextNetworkLogId = AtomicLong(1L)
+
+    // ---- Buffered logging & stats ----
+    // Hot WebView callbacks (one per network request / console message / blocked resource) must not
+    // each emit a full BrowserUiState. Logs live in plain buffers and are only published to the UI
+    // state while the DevTools sheet is open (throttled); ad-block counters are batched.
+    private val logLock = Any()
+    private val consoleBuffers = HashMap<String, ArrayDeque<ConsoleLogItem>>()
+    private val networkBuffers = HashMap<String, ArrayDeque<NetworkLogItem>>()
+    private var devToolsPublishJob: Job? = null
+
+    private class PendingBlocked {
+        var ads = 0
+        var trackers = 0
+        val items = ArrayList<BlockedLogItem>()
+    }
+
+    private val pendingLock = Any()
+    private val pendingBlocked = HashMap<String, PendingBlocked>()
+    private var blockedFlushJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -179,6 +201,7 @@ class BrowserViewModel(
             return
         }
         val targetId = tabId.takeIf { id -> _uiState.value.tabs.any { it.id == id } } ?: return
+        clearPendingBlocked(targetId)
         val settings = _uiState.value.privacySettings
         val nextHost = UrlSafety.extractHost(url)
         _uiState.update { state ->
@@ -407,6 +430,7 @@ class BrowserViewModel(
     fun closeTab(tabId: String) {
         val state = _uiState.value
         val target = state.tabs.firstOrNull { it.id == tabId } ?: return
+        clearTabLogs(tabId)
         val remaining = state.tabs.filterNot { it.id == tabId }
 
         val wasLastIncognito = target.isIncognito && remaining.none { it.isIncognito }
@@ -457,6 +481,7 @@ class BrowserViewModel(
         val state = _uiState.value
         val normalTabs = state.normalTabs
         if (normalTabs.isEmpty()) return
+        normalTabs.forEach { clearTabLogs(it.id) }
 
         val restorable = normalTabs.filterNot { it.isNewTab }.map { it.copy(isLoading = false, progress = 0) }
         if (restorable.isNotEmpty()) {
@@ -518,6 +543,7 @@ class BrowserViewModel(
         val state = _uiState.value
         val incognitoIds = state.tabs.filter { it.isIncognito }.map { it.id }
         if (incognitoIds.isEmpty()) return
+        incognitoIds.forEach { clearTabLogs(it) }
 
         val normalRemaining = state.tabs.filterNot { it.isIncognito }
         val finalTabs = normalRemaining.ifEmpty { listOf(BrowserTab(isIncognito = false)) }
@@ -544,10 +570,13 @@ class BrowserViewModel(
     }
 
     fun onAppBackgrounded(skipFullWipe: Boolean = false, keepAliveActive: Boolean = false) {
+        // Persist any batched ad-block counters before the app goes to background
+        flushBlocked()
         if (keepAliveActive) return
         val state = _uiState.value
         if (state.privacySettings.autoWipeOnExit && !skipFullWipe) {
             val allTabIds = state.tabs.map { it.id }
+            allTabIds.forEach { clearTabLogs(it) }
             val freshTab = BrowserTab(isIncognito = false)
             lastClosedNormalTabs = emptyList()
             lastClosedNormalActiveId = ""
@@ -891,6 +920,8 @@ class BrowserViewModel(
 
     fun openSheet(sheet: ActiveSheet) {
         _uiState.update { it.copy(activeSheet = sheet, isOmniboxEditing = false) }
+        // DevTools shows buffered logs: publish the current snapshot as soon as the sheet opens
+        if (sheet == ActiveSheet.DEVTOOLS) publishDevToolsLogs()
     }
 
     fun closeSheet() {
@@ -984,6 +1015,9 @@ class BrowserViewModel(
         val currentTab = _uiState.value.tabs.firstOrNull { it.id == tabId } ?: return
         // Ignore late callbacks from the previous page if the user already navigated to Home
         if (currentTab.isNewTab && url != PERISAI_NEWTAB_URL) return
+        // New page: drop the previous page's network log and any not-yet-flushed block counters
+        synchronized(logLock) { networkBuffers.remove(tabId) }
+        clearPendingBlocked(tabId)
         val desktopHosts = _uiState.value.privacySettings.desktopHosts
         val isLocal = UrlSafety.isLocalHtmlUri(url)
         val nextHost = UrlSafety.extractHost(url)
@@ -1044,6 +1078,9 @@ class BrowserViewModel(
             )
         }
 
+        // Page is done: show the final ad-block counters right away instead of waiting for the timer
+        flushBlocked()
+
         // Strict Incognito privacy rule: NEVER persist incognito visits or local HTML previews to Room history!
         if (!isIncognitoTab && !isLocal && UrlSafety.isSafeWebUrl(url) && url != PERISAI_NEWTAB_URL) {
             val now = System.currentTimeMillis()
@@ -1058,6 +1095,11 @@ class BrowserViewModel(
     }
 
     fun onPageProgress(tabId: String, progress: Int) {
+        val current = _uiState.value.tabs.firstOrNull { it.id == tabId } ?: return
+        val loading = progress < 100
+        // Skip no-op and tiny progress ticks: each one would otherwise rebuild the whole UI state
+        if (current.progress == progress && current.isLoading == loading) return
+        if (loading && current.isLoading && abs(progress - current.progress) < 4) return
         _uiState.update { state ->
             state.copy(
                 tabs = state.tabs.map { tab ->
@@ -1080,38 +1122,84 @@ class BrowserViewModel(
 
     fun onResourceBlocked(tabId: String, host: String, category: BlockCategory) {
         if (category == BlockCategory.ALLOWED) return
-        var isIncognitoTab = false
+        // Only count in memory here; the UI state and Room are updated once per batch (see flushBlocked)
+        synchronized(pendingLock) {
+            val pending = pendingBlocked.getOrPut(tabId) { PendingBlocked() }
+            if (category == BlockCategory.AD) pending.ads++ else pending.trackers++
+            pending.items.add(BlockedLogItem(host, category))
+            if (pending.items.size > 50) pending.items.removeAt(0)
+        }
+        scheduleBlockedFlush()
+    }
+
+    private fun scheduleBlockedFlush() {
+        if (blockedFlushJob?.isActive == true) return
+        blockedFlushJob = viewModelScope.launch {
+            delay(400L)
+            flushBlocked()
+        }
+    }
+
+    private fun clearPendingBlocked(tabId: String) {
+        synchronized(pendingLock) { pendingBlocked.remove(tabId) }
+    }
+
+    private fun clearTabLogs(tabId: String) {
+        synchronized(logLock) {
+            consoleBuffers.remove(tabId)
+            networkBuffers.remove(tabId)
+        }
+        clearPendingBlocked(tabId)
+    }
+
+    /**
+     * Applies all pending ad-block counters in a single UI-state update and a single Room write.
+     * Incognito tabs only touch the in-memory session counters (zero DB writes).
+     */
+    private fun flushBlocked() {
+        val snapshot: Map<String, PendingBlocked> = synchronized(pendingLock) {
+            if (pendingBlocked.isEmpty()) return
+            val copy = HashMap(pendingBlocked)
+            pendingBlocked.clear()
+            copy
+        }
+        var persistAds = 0L
+        var persistTrackers = 0L
         _uiState.update { state ->
+            // The update lambda can be retried, so recompute the totals from scratch each time
+            persistAds = 0L
+            persistTrackers = 0L
+            var incognitoAds = 0
+            var incognitoTrackers = 0
             val updatedTabs = state.tabs.map { tab ->
-                if (tab.id == tabId) {
-                    isIncognitoTab = tab.isIncognito
-                    val updatedLog = (listOf(BlockedLogItem(host, category)) + tab.recentBlockedHosts)
-                        .distinctBy { it.host }
-                        .take(25)
-                    tab.copy(
-                        adsBlocked = if (category == BlockCategory.AD) tab.adsBlocked + 1 else tab.adsBlocked,
-                        trackersBlocked = if (category == BlockCategory.TRACKER) tab.trackersBlocked + 1 else tab.trackersBlocked,
-                        recentBlockedHosts = if (tab.isIncognito) emptyList() else updatedLog
-                    )
-                } else tab
+                val pending = snapshot[tab.id] ?: return@map tab
+                if (tab.isIncognito) {
+                    incognitoAds += pending.ads
+                    incognitoTrackers += pending.trackers
+                } else {
+                    persistAds += pending.ads
+                    persistTrackers += pending.trackers
+                }
+                val mergedLog = (pending.items.asReversed() + tab.recentBlockedHosts)
+                    .distinctBy { it.host }
+                    .take(25)
+                tab.copy(
+                    adsBlocked = tab.adsBlocked + pending.ads,
+                    trackersBlocked = tab.trackersBlocked + pending.trackers,
+                    recentBlockedHosts = if (tab.isIncognito) emptyList() else mergedLog
+                )
             }
             state.copy(
                 tabs = updatedTabs,
-                incognitoAdsBlockedSession = if (isIncognitoTab && category == BlockCategory.AD) {
-                    state.incognitoAdsBlockedSession + 1
-                } else state.incognitoAdsBlockedSession,
-                incognitoTrackersBlockedSession = if (isIncognitoTab && category == BlockCategory.TRACKER) {
-                    state.incognitoTrackersBlockedSession + 1
-                } else state.incognitoTrackersBlockedSession
+                incognitoAdsBlockedSession = state.incognitoAdsBlockedSession + incognitoAds,
+                incognitoTrackersBlockedSession = state.incognitoTrackersBlockedSession + incognitoTrackers
             )
         }
-        // Only persist global counters for normal tabs so incognito activity leaves zero DB writes
-        if (!isIncognitoTab) {
+        if (persistAds > 0L || persistTrackers > 0L) {
+            val ads = persistAds
+            val trackers = persistTrackers
             viewModelScope.launch {
-                repository.incrementStats(
-                    adsDelta = if (category == BlockCategory.AD) 1L else 0L,
-                    trackersDelta = if (category == BlockCategory.TRACKER) 1L else 0L
-                )
+                repository.incrementStats(adsDelta = ads, trackersDelta = trackers)
             }
         }
     }
@@ -1460,14 +1548,17 @@ class BrowserViewModel(
             message = trimmed,
             source = source.take(120)
         )
-        _uiState.update { state ->
-            val current = state.consoleLogsByTab[tabId].orEmpty()
-            val updated = (current + item).takeLast(150)
-            state.copy(consoleLogsByTab = state.consoleLogsByTab + (tabId to updated))
+        // Buffer only; the UI state is updated while DevTools is open (see scheduleDevToolsPublish)
+        synchronized(logLock) {
+            val buffer = consoleBuffers.getOrPut(tabId) { ArrayDeque() }
+            buffer.addLast(item)
+            while (buffer.size > 150) buffer.removeFirst()
         }
+        scheduleDevToolsPublish()
     }
 
     fun clearConsoleLogs(tabId: String) {
+        synchronized(logLock) { consoleBuffers.remove(tabId) }
         _uiState.update { state ->
             state.copy(consoleLogsByTab = state.consoleLogsByTab - tabId)
         }
@@ -1489,16 +1580,46 @@ class BrowserViewModel(
             path = path,
             status = status
         )
-        _uiState.update { state ->
-            val current = state.networkLogsByTab[tabId].orEmpty()
-            val updated = (listOf(item) + current).take(120)
-            state.copy(networkLogsByTab = state.networkLogsByTab + (tabId to updated))
+        // Buffer only; newest first, capped at 120 entries per tab
+        synchronized(logLock) {
+            val buffer = networkBuffers.getOrPut(tabId) { ArrayDeque() }
+            buffer.addFirst(item)
+            while (buffer.size > 120) buffer.removeLast()
         }
+        scheduleDevToolsPublish()
     }
 
     fun clearNetworkLogs(tabId: String) {
+        synchronized(logLock) { networkBuffers.remove(tabId) }
         _uiState.update { state ->
             state.copy(networkLogsByTab = state.networkLogsByTab - tabId)
+        }
+    }
+
+    /** Throttled: publishes buffered logs to the UI state only while the DevTools sheet is open. */
+    private fun scheduleDevToolsPublish() {
+        if (_uiState.value.activeSheet != ActiveSheet.DEVTOOLS) return
+        if (devToolsPublishJob?.isActive == true) return
+        devToolsPublishJob = viewModelScope.launch {
+            delay(300L)
+            if (_uiState.value.activeSheet == ActiveSheet.DEVTOOLS) {
+                publishDevToolsLogs()
+            }
+        }
+    }
+
+    private fun publishDevToolsLogs() {
+        val (consoleSnapshot, networkSnapshot) = synchronized(logLock) {
+            Pair(
+                consoleBuffers.mapValues { it.value.toList() },
+                networkBuffers.mapValues { it.value.toList() }
+            )
+        }
+        _uiState.update {
+            it.copy(
+                consoleLogsByTab = consoleSnapshot,
+                networkLogsByTab = networkSnapshot
+            )
         }
     }
 
